@@ -1,0 +1,115 @@
+{
+ "learn": [
+  "Keep an agent’s spending budget in a policy PDA with a rolling window and a pause switch.",
+  "Understand the limits of an advisory check that moves no funds.",
+  "Know which effects survive a failed transaction: logs and emitted events yes, state no.",
+  "Spot PDA seeds that let anyone claim a record first."
+ ],
+ "prereqs": [
+  "Foundations 1.4 (transaction atomicity) and 1.5 (transaction failures).",
+  "Lesson 3.2 (MandateKey) for a policy that holds and moves the funds itself."
+ ],
+ "know": "Oculus is like a corporate expense API that your own payment code calls before paying: “may agent X spend $40 now?” The service tracks the running total and says yes or no. Whether a payment is actually blocked depends on the caller asking and obeying the answer, which is the central design question of this lesson.",
+ "concepts": [
+  {
+   "h": "The policy",
+   "body": [
+    "`init_policy` creates `[\"policy\", agent]` with an owner, a limit in USDC micro-units (at most 1,000,000 USDC) and a window between 60 seconds and one day. `check_spend` must be signed by the agent; it resets the window when it has elapsed, adds the amount and fails with `LimitExceeded` above the limit. `pause_agent` sets a flag that makes every check fail, and `close_policy` returns the rent to the owner."
+   ]
+  },
+  {
+   "h": "Advisory, not custodial",
+   "body": [
+    "`check_spend` updates a counter and nothing else; it holds no tokens. It only constrains spending if the agent’s payment and the check are bound together, for example by putting both in one transaction so that a failed check reverts the payment, and by having the payment side insist the check is present."
+   ]
+  },
+  {
+   "h": "Events from failures",
+   "body": [
+    "On a breach the handler emits `LimitBreached` and then returns an error. The transaction fails, so `spent_window` is unchanged, but its logs, including the event, are still recorded in the transaction’s metadata. Monitoring must read failed transactions to see breaches."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/oculus-policy/src/instructions/`.",
+ "walk": [
+  {
+   "h": "Creating a policy",
+   "path": "programs/oculus-policy/src/instructions/init_policy.rs",
+   "a": 5,
+   "b": 50,
+   "code": "#[derive(Accounts)]\n#[instruction(agent: Pubkey)]\npub struct InitPolicy<'info> {\n    #[account(\n        init,\n        payer = owner,\n        space = Policy::SIZE,\n        seeds = [b\"policy\", agent.as_ref()],\n        bump\n    )]\n    pub policy: Account<'info, Policy>,\n\n    #[account(mut)]\n    pub owner: Signer<'info>,\n\n    pub system_program: Program<'info, System>,\n}\n\npub fn handler(\n    ctx: Context<InitPolicy>,\n    agent: Pubkey,\n    daily_limit_usdc: u64,\n    window_seconds: u32,\n) -> Result<()> {\n    require!(daily_limit_usdc > 0, OculusError::ZeroAmount);\n    require!(daily_limit_usdc <= 1_000_000_000_000, OculusError::LimitTooHigh);\n    require!(\n        (60..=86_400).contains(&window_seconds),\n        OculusError::InvalidWindow\n    );\n\n    let clock = Clock::get()?;\n    let p = &mut ctx.accounts.policy;\n    p.owner = ctx.accounts.owner.key();\n    p.agent = agent;\n    p.daily_limit_usdc = daily_limit_usdc;\n    p.window_seconds = window_seconds;\n    p.window_start_at = clock.unix_timestamp;\n    p.spent_window = 0;\n    p.paused = false;\n    p.pause_reason = 0;\n    p.created_at = clock.unix_timestamp;\n    p.bump = ctx.bumps.policy;\n\n    Ok(())\n}"
+  },
+  {
+   "h": "The check",
+   "path": "programs/oculus-policy/src/instructions/check_spend.rs",
+   "a": 6,
+   "b": 59,
+   "code": "#[derive(Accounts)]\npub struct CheckSpend<'info> {\n    #[account(\n        mut,\n        seeds = [b\"policy\", policy.agent.as_ref()],\n        bump = policy.bump,\n    )]\n    pub policy: Account<'info, Policy>,\n\n    /// The agent wallet signing the spend.\n    pub agent: Signer<'info>,\n}\n\npub fn handler(ctx: Context<CheckSpend>, amount_usdc: u64, _memo: [u8; 32]) -> Result<()> {\n    let p = &mut ctx.accounts.policy;\n    require!(!p.paused, OculusError::PolicyPaused);\n    require!(amount_usdc > 0, OculusError::ZeroAmount);\n    require!(\n        ctx.accounts.agent.key() == p.agent,\n        OculusError::Unauthorized\n    );\n\n    let clock = Clock::get()?;\n    let now = clock.unix_timestamp;\n\n    // Roll the window if expired.\n    if now - p.window_start_at >= p.window_seconds as i64 {\n        p.window_start_at = now;\n        p.spent_window = 0;\n    }\n\n    let next = p.spent_window.saturating_add(amount_usdc);\n    if next > p.daily_limit_usdc {\n        emit!(LimitBreached {\n            agent: p.agent,\n            attempted: amount_usdc,\n            limit: p.daily_limit_usdc,\n            spent_window: p.spent_window,\n            at: now,\n        });\n        return err!(OculusError::LimitExceeded);\n    }\n\n    p.spent_window = next;\n    emit!(SpendChecked {\n        agent: p.agent,\n        amount_usdc,\n        spent_window: p.spent_window,\n        limit: p.daily_limit_usdc,\n        at: now,\n    });\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Pausing",
+   "path": "programs/oculus-policy/src/instructions/pause_agent.rs",
+   "a": 6,
+   "b": 30,
+   "code": "#[derive(Accounts)]\npub struct PauseAgent<'info> {\n    #[account(\n        mut,\n        has_one = owner @ OculusError::Unauthorized,\n        seeds = [b\"policy\", policy.agent.as_ref()],\n        bump = policy.bump,\n    )]\n    pub policy: Account<'info, Policy>,\n\n    pub owner: Signer<'info>,\n}\n\npub fn handler(ctx: Context<PauseAgent>, reason: u8) -> Result<()> {\n    let clock = Clock::get()?;\n    let p = &mut ctx.accounts.policy;\n    p.paused = true;\n    p.pause_reason = reason;\n    emit!(AgentPaused {\n        agent: p.agent,\n        reason,\n        at: clock.unix_timestamp,\n    });\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Anyone can claim an agent’s policy.",
+   "body": "The PDA is seeded only by `agent`, and `init_policy` does not require the agent or any authority to sign. Whoever calls it first becomes the owner, so an attacker can squat a policy with a huge limit or block the real owner. Seed by `[owner, agent]` or require the agent’s signature.",
+   "security": true
+  },
+  {
+   "t": "A check the agent can skip.",
+   "body": "A compromised agent can simply not call `check_spend` and pay directly. Put limits where the funds are (a PDA-owned vault, as in MandateKey), or make the payment program verify the check through instruction introspection.",
+   "security": true
+  },
+  {
+   "t": "Pause is one-way.",
+   "body": "There is no unpause instruction; the owner must close and re-create the policy, which resets the window."
+  },
+  {
+   "t": "Window starts at first use.",
+   "body": "The window restarts at the first check after it expires, not on fixed boundaries, so the effective period drifts with usage."
+  },
+  {
+   "t": "Breach events live in failed transactions.",
+   "body": "Indexers that skip failed transactions will never see `LimitBreached`."
+  }
+ ],
+ "exercise": {
+  "h": "set a budget and breach it",
+  "steps": [
+   "Open [the Oculus console](/dapps/oculus/) on Devnet. Run `init_policy` with your own wallet as `agent`, `daily_limit_usdc` 5000000 (5 USDC) and `window_seconds` 600.",
+   "Run `check_spend` with 3000000 and a 32-byte zero memo (`[0,0,…]`), then again with 3000000. If the console does not fill the policy address, list **Policy** accounts and paste yours.",
+   "Open the failed transaction in the explorer and read its log messages.",
+   "Run `pause_agent` with reason 1 and try `check_spend` with 1.",
+   "Try `init_policy` again for the same agent from a second wallet, then close your policy and try again."
+  ],
+  "expect": [
+   "The second check fails with `LimitExceeded`; `spentWindow` stays at 3000000, but the failed transaction’s logs contain the `LimitBreached` event data.",
+   "After pausing, checks fail with `PolicyPaused`.",
+   "While your policy exists the second wallet’s `init_policy` fails because the account exists; after you close it, the second wallet can create a policy for your agent key."
+  ],
+  "stretch": "Design the account list for a payment instruction that refuses to run unless `check_spend` for the same agent and amount appears earlier in the same transaction."
+ },
+ "check": [
+  {
+   "q": "Why does `spent_window` not change on a breach even though an event was emitted?",
+   "a": "The handler returns an error, so the runtime reverts every account write; logs, including the emitted event, are kept in the failed transaction’s metadata."
+  },
+  {
+   "q": "What makes Oculus advisory?",
+   "a": "`check_spend` moves no funds; nothing forces the agent to call it before paying."
+  },
+  {
+   "q": "Who can create the policy for a given agent?",
+   "a": "Anyone, the first time: the PDA depends only on the agent key and `init_policy` requires only the payer’s signature."
+  },
+  {
+   "q": "How does a paused policy become active again?",
+   "a": "It cannot be unpaused; the owner must close it and initialise a new one."
+  }
+ ]
+}

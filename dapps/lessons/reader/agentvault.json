@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Register agents and services, and escrow native SOL for a task in a system-owned PDA.",
+  "Release a system-owned escrow with an `invoke_signed` transfer.",
+  "Prevent an agent from hiring itself."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 5.10 (Guild Protocol) for system-owned vault payouts."
+ ],
+ "know": "A service marketplace like a freelance site: providers list services, clients book a task with payment held in escrow, and payment moves when the task is completed.",
+ "concepts": [
+  {
+   "h": "Registry",
+   "body": [
+    "`initialize` writes `[\"global_state\"]`. Agents register at `[\"agent\", authority]` and providers create services."
+   ]
+  },
+  {
+   "h": "Tasks",
+   "body": [
+    "A different client agent calls `create_task`, escrowing SOL into a system-owned `[\"escrow\", task]` PDA; the provider accepts. `complete_task` releases the escrow with a System Program transfer signed by the escrow seeds (this needed a lab fix). Disputes and cancellation have their own paths."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a task",
+   "path": "programs/agentvault/src/instructions/create_task.rs",
+   "a": 61,
+   "b": 117,
+   "code": "pub fn handler(ctx: Context<CreateTask>, escrow_amount: u64) -> Result<()> {\n    let service = &ctx.accounts.service;\n\n    // Validate escrow amount\n    require!(escrow_amount > 0, AgentVaultError::InvalidEscrowAmount);\n    require!(escrow_amount >= service.price, AgentVaultError::InsufficientFunds);\n\n    let task = &mut ctx.accounts.task;\n    let global_state = &mut ctx.accounts.global_state;\n    let clock = Clock::get()?;\n\n    // Increment task counter\n    let task_id = global_state.task_counter\n        .checked_add(1)\n        .ok_or(AgentVaultError::ArithmeticOverflow)?;\n    global_state.task_counter = task_id;\n    global_state.total_tasks = global_state.total_tasks\n        .checked_add(1)\n        .ok_or(AgentVaultError::ArithmeticOverflow)?;\n\n    // Initialize task\n    task.id = task_id;\n    task.client = ctx.accounts.client_agent.key();\n    task.provider = ctx.accounts.provider_agent.key();\n    task.service = ctx.accounts.service.key();\n    task.escrow = escrow_amount;\n    task.status = TaskStatus::Pending;\n    task.created_at = clock.unix_timestamp;\n    task.completed_at = None;\n    task.bump = ctx.bumps.task;\n\n    // Transfer funds to escrow\n    system_program::transfer(\n        CpiContext::new(\n            ctx.accounts.system_program.to_account_info(),\n            system_program::Transfer {\n                from: ctx.accounts.client_authority.to_account_info(),\n                to: ctx.accounts.escrow.to_account_info(),\n            },\n        ),\n        escrow_amount,\n    )?;\n\n    // Emit event\n    emit!(TaskCreated {\n        task: task.key(),\n        task_id,\n        client: ctx.accounts.client_agent.key(),\n        provider: ctx.accounts.provider_agent.key(),\n        service: ctx.accounts.service.key(),\n        escrow_amount,\n        timestamp: clock.unix_timestamp,\n    });\n\n    msg!(\"Task created: {} with escrow: {}\", task.key(), escrow_amount);\n    Ok(())\n}"
+  },
+  {
+   "h": "Completing",
+   "path": "programs/agentvault/src/instructions/complete_task.rs",
+   "a": 64,
+   "b": 126,
+   "code": "pub fn handler(ctx: Context<CompleteTask>) -> Result<()> {\n    let task_key = ctx.accounts.task.key();\n    let escrow_bump = ctx.bumps.escrow;\n    let escrow_amount = ctx.accounts.task.escrow;\n\n    let task = &mut ctx.accounts.task;\n    let provider_agent = &mut ctx.accounts.provider_agent;\n    let global_state = &mut ctx.accounts.global_state;\n    let clock = Clock::get()?;\n\n    // Update task status\n    task.status = TaskStatus::Completed;\n    task.completed_at = Some(clock.unix_timestamp);\n\n    // Update provider stats\n    provider_agent.tasks_completed = provider_agent.tasks_completed\n        .checked_add(1)\n        .ok_or(AgentVaultError::ArithmeticOverflow)?;\n    provider_agent.reputation = provider_agent.reputation\n        .checked_add(REPUTATION_PER_TASK)\n        .ok_or(AgentVaultError::ArithmeticOverflow)?;\n\n    // Update global stats\n    global_state.total_completed = global_state.total_completed\n        .checked_add(1)\n        .ok_or(AgentVaultError::ArithmeticOverflow)?;\n\n    // Transfer escrow to provider. The escrow PDA is system-owned (funded with\n    // system_program::transfer on create_task), so a direct lamport debit is\n    // rejected by the runtime. Sign the transfer with the escrow PDA seeds.\n    let seeds: &[&[u8]] = &[b\"escrow\", task_key.as_ref(), &[escrow_bump]];\n    system_program::transfer(\n        CpiContext::new_with_signer(\n            ctx.accounts.system_program.to_account_info(),\n            system_program::Transfer {\n                from: ctx.accounts.escrow.to_account_info(),\n                to: ctx.accounts.provider_authority.to_account_info(),\n            },\n            &[seeds],\n        ),\n        escrow_amount,\n    )?;\n\n    // Emit events\n    emit!(TaskCompleted {\n        task: task.key(),\n        task_id: task.id,\n        client: ctx.accounts.client_agent.key(),\n        provider: provider_agent.key(),\n        escrow_amount,\n        timestamp: clock.unix_timestamp,\n    });\n\n    emit!(ReputationUpdated {\n        agent: provider_agent.key(),\n        new_reputation: provider_agent.reputation,\n        tasks_completed: provider_agent.tasks_completed,\n        timestamp: clock.unix_timestamp,\n    });\n\n    msg!(\"Task completed: {}, funds released: {}\", task.key(), escrow_amount);\n    Ok(())\n}"
+  },
+  {
+   "h": "Registering",
+   "path": "programs/agentvault/src/instructions/register_agent.rs",
+   "a": 31,
+   "b": 70,
+   "code": "pub fn handler(\n    ctx: Context<RegisterAgent>,\n    name: String,\n    metadata_uri: String,\n) -> Result<()> {\n    // Validate inputs\n    require!(!name.is_empty(), AgentVaultError::AgentNameEmpty);\n    require!(name.len() <= MAX_AGENT_NAME_LEN, AgentVaultError::AgentNameTooLong);\n    require!(metadata_uri.len() <= MAX_METADATA_URI_LEN, AgentVaultError::MetadataUriTooLong);\n\n    let agent = &mut ctx.accounts.agent;\n    let global_state = &mut ctx.accounts.global_state;\n    let clock = Clock::get()?;\n\n    // Initialize agent account\n    agent.authority = ctx.accounts.authority.key();\n    agent.name = name.clone();\n    agent.metadata_uri = metadata_uri;\n    agent.reputation = 0;\n    agent.tasks_completed = 0;\n    agent.tasks_failed = 0;\n    agent.created_at = clock.unix_timestamp;\n    agent.bump = ctx.bumps.agent;\n\n    // Update global state\n    global_state.total_agents = global_state.total_agents\n        .checked_add(1)\n        .ok_or(AgentVaultError::ArithmeticOverflow)?;\n\n    // Emit event\n    emit!(AgentRegistered {\n        agent: agent.key(),\n        authority: ctx.accounts.authority.key(),\n        name,\n        timestamp: clock.unix_timestamp,\n    });\n\n    msg!(\"Agent registered: {}\", agent.key());\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "System-owned escrow.",
+   "body": "Direct lamport edits on a system-owned account fail; the payout must be a signed System Program transfer."
+  },
+  {
+   "t": "Self-dealing.",
+   "body": "Clients and providers must be different agents, or reputation and fees can be gamed.",
+   "security": true
+  },
+  {
+   "t": "Who completes?",
+   "body": "If the provider can mark its own task complete, the escrow protects nobody.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "book and complete a task",
+  "steps": [
+   "Open [the AgentVault app](/dapps/agentvault/) on Devnet. Register two agents from two wallets and create a service on one.",
+   "From the other, `create_task` for that service.",
+   "Accept, then complete."
+  ],
+  "expect": [
+   "The escrow PDA holds the price until completion, then the provider receives it."
+  ],
+  "stretch": "Try creating a task for your own service."
+ },
+ "check": [
+  {
+   "q": "Who owns the escrow PDA?",
+   "a": "The System Program."
+  },
+  {
+   "q": "How is it debited?",
+   "a": "With an `invoke_signed` System Program transfer using the escrow seeds."
+  },
+  {
+   "q": "What are an agent’s seeds?",
+   "a": "`[\"agent\", authority]`."
+  }
+ ]
+}

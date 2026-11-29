@@ -1,0 +1,92 @@
+{
+ "learn": [
+  "Trade YES and NO tokens on a constant-product curve backed by SOL liquidity.",
+  "Protect traders with `minimum_receive`.",
+  "Resolve a market from an authority or oracle key."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 4.1 (Sentient Send) for a pari-mutuel market."
+ ],
+ "know": "Like an automated bookmaker: the odds move with every bet according to a formula, rather than a pool split at the end.",
+ "concepts": [
+  {
+   "h": "Markets",
+   "body": [
+    "A global config sets fees, token supply and minimum liquidity. A creator makes YES and NO mints owned by a program PDA and a market with exactly five team wallets and Steam ids. LPs add SOL backing both sides."
+   ]
+  },
+  {
+   "h": "Trading and resolution",
+   "body": [
+    "Whitelisted traders swap SOL for YES or NO on a constant-product curve; `minimum_receive` reverts if the output falls short. The config authority or Steam oracle key marks the match complete with a winner, stopping trading."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Swapping",
+   "path": "programs/prediction-market/src/instructions/market/swap.rs",
+   "a": 128,
+   "b": 197,
+   "code": "    pub fn handler(&mut self, amount: u64, direction: u8, token_type: u8 ,minimum_receive_amount: u64, global_vault_bump:u8) -> Result<()> {\n\n        let market = &mut self.market;\n\n\n        let clock = Clock::get()?;\n        // validate end time\n        if let Some(ending_slot) = market.ending_slot {\n            require!(\n                ending_slot >= clock.slot,\n                PredictionMarketError::InvalidEndTime\n            )\n        }\n\n        //  check market is not completed\n        require!(\n            market.is_completed == false,\n            PredictionMarketError::CurveAlreadyCompleted\n        );\n\n        let user_info_pda = &mut self.user_info;\n\n        // Check if the user_info account exists\n        if user_info_pda.is_initialized == false {\n            // If it doesn't exist, initialize it\n            msg!(\"User info does not exist, initializing...\");\n\n            // Initialize the account here\n\n            user_info_pda.user = self.user.key();\n            user_info_pda.yes_balance = 0;\n            user_info_pda.no_balance = 0;\n            user_info_pda.is_lp = false;\n            user_info_pda.is_initialized = true;\n            msg!(\"User info initialized.\");\n        } else {\n            msg!(\"User info already exists.\");\n        }\n\n        // Enforce friends-only: user must be in whitelist\n        require!(self.whitelist.key() == market.whitelist, PredictionMarketError::IncorrectAuthority);\n        let data_ref = self.whitelist.try_borrow_data()?;\n        let mut data_slice: &[u8] = &data_ref;\n        let wl = Whitelist::try_deserialize(&mut data_slice)?;\n        require!(wl.members.contains(&self.user.key()), PredictionMarketError::NotWhiteList);\n\n        let source = &mut self.global_vault.to_account_info();\n        let team_wallet = &mut self.team_wallet;\n\n        let yes_token = &mut self.yes_token;\n        let user_yes_ata = &mut self.user_yes_ata;\n\n        let no_token = &mut self.no_token;\n        let user_no_ata = &mut self.user_no_ata;\n\n        msg!(\n            \"Swap started. amount: {}, direction: {}, token_type: {}, minimum_receive_amount: {}, global_vault_bump: {}\",\n            amount,\n            direction,\n            token_type,\n            minimum_receive_amount,\n            global_vault_bump\n        );\n\n\n        if token_type == 0\n        {\n             //  create user wallet no ata, if it doesn't exit\n            if user_no_ata.data_is_empty() {\n                anchor_spl::associated_token::create(CpiContext::new("
+  },
+  {
+   "h": "Adding liquidity",
+   "path": "programs/prediction-market/src/instructions/market/add_liquidity.rs",
+   "a": 74,
+   "b": 143,
+   "code": "    pub fn handler(&mut self, amount: u64) -> Result<()> {\n        msg!(\"AddLiquidity start - Amount: {}\", amount);\n\n        // Validate amount meets minimum\n        require!(\n            amount >= self.global_config.min_sol_liquidity,\n            PredictionMarketError::InvalidArgument\n        );\n\n        // Enforce friends-only LP\n        require!(self.whitelist.key() == self.market.whitelist, PredictionMarketError::IncorrectAuthority);\n        let data_ref = self.whitelist.try_borrow_data()?;\n        let mut data_slice: &[u8] = &data_ref;\n        let wl = Whitelist::try_deserialize(&mut data_slice)?;\n        require!(wl.members.contains(&self.user.key()), PredictionMarketError::NotWhiteList);\n        drop(data_ref);\n\n        // Check if this is initial liquidity\n        let is_initial_lp = self.market.total_lp_amount == 0;\n\n        if is_initial_lp {\n            msg!(\"Adding initial liquidity\");\n\n            // Transfer SOL from user to global vault\n            system_program::transfer(\n                CpiContext::new(\n                    self.system_program.to_account_info(),\n                    system_program::Transfer {\n                        from: self.user.to_account_info(),\n                        to: self.global_vault.to_account_info(),\n                    },\n                ),\n                amount,\n            )?;\n\n            // Split SOL equally between YES and NO sides\n            let sol_per_side = amount / 2;\n\n            // Set initial reserves based on config\n            let initial_token_reserves = self.global_config.initial_real_token_reserves_config;\n\n            self.market.initial_yes_token_reserves = initial_token_reserves;\n            self.market.real_yes_token_reserves = initial_token_reserves;\n            self.market.real_yes_sol_reserves = sol_per_side;\n            self.market.token_yes_total_supply = initial_token_reserves;\n\n            self.market.initial_no_token_reserves = initial_token_reserves;\n            self.market.real_no_token_reserves = initial_token_reserves;\n            self.market.real_no_sol_reserves = sol_per_side;\n            self.market.token_no_total_supply = initial_token_reserves;\n\n            // Reallocate market account to accommodate new LP\n            let lp_info_size = std::mem::size_of::<LpInfo>();\n            let current_data_len = self.market.to_account_info().data_len();\n            let new_data_len = current_data_len + lp_info_size;\n\n            // Calculate additional rent needed\n            let rent = Rent::get()?;\n            let old_rent = rent.minimum_balance(current_data_len);\n            let new_rent = rent.minimum_balance(new_data_len);\n            let additional_rent = new_rent.saturating_sub(old_rent);\n\n            // Transfer additional rent if needed\n            if additional_rent > 0 {\n                system_program::transfer(\n                    CpiContext::new(\n                        self.system_program.to_account_info(),\n                        system_program::Transfer {\n                            from: self.user.to_account_info(),\n                            to: self.market.to_account_info(),"
+  },
+  {
+   "h": "Creating a market",
+   "path": "programs/prediction-market/src/instructions/market/create_market.rs",
+   "a": 135,
+   "b": 204,
+   "code": "    pub fn handler(&mut self, params: CreateMarketParams, global_vault_bump: u8) -> Result<()> {\n        msg!(\"CreateMarket start\");\n\n        // Validate team size (exactly 5 members)\n        require!(\n            params.team_members.len() == Cs2Match::TEAM_SIZE,\n            PredictionMarketError::InvalidArgument\n        );\n\n        // Validate steamids are not empty\n        for member in params.team_members.iter() {\n            require!(!member.steamid.is_empty(), PredictionMarketError::InvalidArgument);\n        }\n\n        // Validate next_match_code is not empty\n        require!(!params.next_match_code.is_empty(), PredictionMarketError::InvalidArgument);\n\n        // Validate whitelist account belongs to this program and deserialize\n        let wl_data_ref = self.whitelist.try_borrow_data()?;\n        let mut wl_slice: &[u8] = &wl_data_ref;\n        let wl_account = Whitelist::try_deserialize(&mut wl_slice)?;\n        require!(wl_account.creator != Pubkey::default(), PredictionMarketError::InvalidAuthority);\n        drop(wl_data_ref);\n\n        // Initialize Market account (Anchor handles this automatically)\n        self.market.yes_token_mint = self.yes_token.key();\n        self.market.no_token_mint = self.no_token.key();\n        self.market.creator = self.creator.key();\n        self.market.whitelist = self.whitelist.key();\n        self.market.cs2_match = self.cs2_match.key();\n        self.market.initial_yes_token_reserves = 0;\n        self.market.real_yes_token_reserves = 0;\n        self.market.real_yes_sol_reserves = 0;\n        self.market.token_yes_total_supply = 0;\n        self.market.initial_no_token_reserves = 0;\n        self.market.real_no_token_reserves = 0;\n        self.market.real_no_sol_reserves = 0;\n        self.market.token_no_total_supply = 0;\n        self.market.is_completed = false;\n        self.market.start_slot = params.start_slot;\n        self.market.ending_slot = params.ending_slot;\n        self.market.lps = vec![];\n        self.market.total_lp_amount = 0;\n        self.market.total_volume = 0;\n\n        // Initialize Cs2Match account (Anchor handles this automatically)\n        self.cs2_match.creator = self.creator.key();\n        self.cs2_match.steam_match_id_hash = params.steam_match_id_hash;\n        self.cs2_match.next_match_code = params.next_match_code.clone();\n        self.cs2_match.whitelist = self.whitelist.key();\n        self.cs2_match.team_members = params.team_members.clone();\n        self.cs2_match.status = 0;\n        self.cs2_match.winner_token_type = None;\n        self.cs2_match.created_slot = Clock::get()?.slot;\n        self.cs2_match.resolved_slot = None;\n\n        msg!(\"YES token: {}\", self.market.yes_token_mint);\n        msg!(\"NO token: {}\", self.market.no_token_mint);\n\n        // Create global YES token account using idempotent instruction for PDA\n        let create_yes_ata_ix = anchor_lang::solana_program::instruction::Instruction {\n            program_id: associated_token::ID,\n            accounts: vec![\n                anchor_lang::solana_program::instruction::AccountMeta::new(self.creator.key(), true),\n                anchor_lang::solana_program::instruction::AccountMeta::new(self.global_yes_token_account.key(), false),\n                anchor_lang::solana_program::instruction::AccountMeta::new_readonly(self.global_vault.key(), false),\n                anchor_lang::solana_program::instruction::AccountMeta::new_readonly(self.yes_token.key(), false),\n                anchor_lang::solana_program::instruction::AccountMeta::new_readonly(anchor_lang::system_program::ID, false),\n                anchor_lang::solana_program::instruction::AccountMeta::new_readonly(token::ID, false),\n            ],"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Slippage protection.",
+   "body": "Setting `minimum_receive` to zero invites sandwiching.",
+   "security": true
+  },
+  {
+   "t": "Oracle key.",
+   "body": "One Steam oracle key decides the result.",
+   "security": true
+  },
+  {
+   "t": "Float helpers.",
+   "body": "The fork converts to floating point in utils; floats on chain risk non-obvious rounding."
+  }
+ ],
+ "exercise": {
+  "h": "trade on the curve",
+  "steps": [
+   "Open [the prediction market app](/dapps/hackathon-prediction-market-solana/) on Devnet with a whitelisted wallet.",
+   "Swap a small amount for YES and note the output.",
+   "Swap the same amount again and compare.",
+   "Swap with a `minimum_receive` above the quoted output."
+  ],
+  "expect": [
+   "The second swap returns fewer tokens; the high minimum reverts."
+  ],
+  "stretch": "Compute the curve output for your swap from the reserves."
+ },
+ "check": [
+  {
+   "q": "What prices trades?",
+   "a": "A constant-product curve."
+  },
+  {
+   "q": "What does `minimum_receive` do?",
+   "a": "Reverts the swap if the output is below it."
+  },
+  {
+   "q": "Who resolves a market?",
+   "a": "The config authority or the Steam oracle key."
+  }
+ ]
+}

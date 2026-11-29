@@ -1,0 +1,93 @@
+{
+ "learn": [
+  "Book recipient shares when tokens are deposited into a vault ATA.",
+  "Spot wrong signer seeds and an over-broad transfer."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "A shared expense pot: deposits are split by agreed percentages and each person claims their own share.",
+ "concepts": [
+  {
+   "h": "Vaults and shares",
+   "body": [
+    "A vault PDA per (name, authority, mint) owns an ATA. `initialize` checks percentages sum to 100; `deposite` (sic) moves tokens in and records each recipient’s share."
+   ]
+  },
+  {
+   "h": "The claim bugs",
+   "body": [
+    "`claim` signs for the vault with PDA seeds, but derives them from the claimer instead of the authority, and transfers the whole vault balance rather than the claimer’s share."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Initialising",
+   "path": "splitterprogram/programs/splitterprogram/src/lib.rs",
+   "a": 12,
+   "b": 62,
+   "code": "    pub fn initialize(\n        ctx: Context<CreateVault>, // Function context containing accounts and other information\n        name: String,              // Name of the vault\n        percentages: Vec<u64>,     // Vector containing percentage values\n        acct: Vec<Pubkey>,\n        // Vector containing account public keys\n    ) -> Result<()> {\n        let mut total_rate = 0; // Variable to calculate the total rate\n\n        // Calculate the total rate by summing up all the percentage values\n        for item in percentages.iter() {\n            total_rate += item;\n        }\n\n        // Check if the total rate is equal to 100\n        if total_rate != 100 {\n            return Err(ErrorCode::Unauthorized.into());\n        }\n\n        // Check if the number of percentage values matches the number of account public keys\n        if percentages.len() != acct.len() {\n            return Err(ErrorCode::Unauthorized.into());\n        }\n\n        // Display a message indicating that a vault has been created\n        msg!(\"Congratulations! You just created a vault.\");\n\n        let vault = &mut ctx.accounts.vault; // Get a mutable reference to the vault account\n\n        // Set the vault authority to the account key provided in the function context\n        vault.authority = *ctx.accounts.authority.to_account_info().key;\n\n        vault.total = 0; // Set the vault total to 0\n        vault.name = name; // Set the vault name\n        vault.percentages = percentages; // Set the vault percentage values\n        vault.accounts = acct; // Set the vault account public keys\n        vault.vault_bump = ctx.bumps.vault;\n        vault.vault_token_account = ctx.accounts.vault_token_account.key();\n        vault.token_id = ctx.accounts.token.key();\n\n        // Iterate over the vault accounts and corresponding percentages, displaying them\n        for (i, item) in vault.accounts.iter().enumerate() {\n            msg!(\n                \"Participating address {} - and percentage {}%\",\n                item,\n                vault.percentages[i]\n            );\n        }\n\n        Ok(()) // Return Ok indicating successful execution of the function\n    }"
+  },
+  {
+   "h": "Depositing",
+   "path": "splitterprogram/programs/splitterprogram/src/lib.rs",
+   "a": 112,
+   "b": 148,
+   "code": "    pub fn deposite(ctx: Context<Deposite>, lamports: u64) -> Result<()> {\n        let vault = &mut ctx.accounts.vault; // Get a mutable reference to the vault account\n\n        vault.total += lamports; // Add the deposited lamports to the vault's total\n\n        let mut vec: Vec<u64> = vec![0; vault.accounts.len()]; // Create a vector to store updated values\n        let mut vec2: Vec<u64> = vec![0; vault.accounts.len()]; // Create a vector to store intermediate values\n\n        // Iterate over the vault's account vaults and store them in vec2\n        for (i, vaulter) in vault.accounts_vault.iter().enumerate() {\n            vec2[i] = *vaulter;\n        }\n\n        // Calculate the money to distribute to each account based on the percentages\n        for (i, percentage) in vault.percentages.iter().enumerate() {\n            let money = percentage * lamports as u64 / 100;\n            vec[i] = vec2[i] + money;\n            msg!(\"Money for {}: {}\", i, vec[i]);\n        }\n\n        vault.accounts_vault = vec; // Update the vault's account vaults with the calculated values\n\n        // Create a CPI context to transfer the deposited lamports from the authority account to the vault account\n        let to = ctx.accounts.vault_token_account.to_account_info(); // to\n        let from = ctx.accounts.singer_token_account.to_account_info(); // from\n        let accounts = Transfer {\n            from: from,\n            to: to,\n            authority: ctx.accounts.authority.to_account_info(),\n        };\n\n        let cpi_context = CpiContext::new(ctx.accounts.token_program.to_account_info(), accounts);\n        let _ = transfer(cpi_context, lamports);\n        // Display a message indicating that the deposit was successful and the updated total\n        msg!(\"Deposit successfully. Total: {}\", vault.total);\n        Ok(()) // Return Ok indicating successful execution of the function\n    }"
+  },
+  {
+   "h": "Claiming (with bugs)",
+   "path": "splitterprogram/programs/splitterprogram/src/lib.rs",
+   "a": 151,
+   "b": 204,
+   "after": [
+    "Find the seeds used for signing and the amount transferred."
+   ],
+   "code": "    #[access_control(ClaimVault::accounts(&ctx))]\n    pub fn claim(ctx: Context<ClaimVault>) -> Result<()> {\n        let vault = &mut ctx.accounts.vault; // Get a mutable reference to the vault account\n        let vault_balance = vault.total; // Get the current balance of the vault\n        let binding = vault.name.clone();\n        let name = binding.as_str();\n        // Check if the vault balance is 0\n        if vault_balance == 0 {\n            return Err(ErrorCode::Unauthorized.into());\n        }\n\n        for (i, address) in vault.accounts.iter().enumerate() {\n            // Check if the claimer's address matches an address in the vault's accounts\n            if address == ctx.accounts.claimer.to_account_info().key {\n                let money = vault.accounts_vault[i]; // Get the money associated with the claimer's address\n\n                if money == 0 {\n                    return Err(ErrorCode::Unauthorized.into());\n                } else {\n                    // Update the lamports balance of the vault and claimer accounts\n\n                    let from = ctx.accounts.vault_token_account.to_account_info();\n                    let to = ctx.accounts.singer_token_account.to_account_info();\n                    let accounts = Transfer {\n                        from: from,\n                        to: to,\n                        authority: vault.to_account_info(),\n                    };\n                    let seeds = &[\n                        &b\"vault\"[..],\n                        &name_seed(name),\n                        &ctx.accounts.claimer.key().to_bytes(),\n                        &ctx.accounts.token.key().to_bytes(),\n                        &[vault.vault_bump],\n                    ];\n                    let singer_seed = &[&seeds[..]];\n                    let paralel_execution = CpiContext::new_with_signer(\n                        ctx.accounts.token_program.to_account_info(),\n                        accounts,\n                        singer_seed,\n                    );\n\n                    vault.total = vault.total - money; // Deduct the claimed money from the vault's total\n                    vault.accounts_vault[i] = 0; // Set the claimed money for the account to 0\n                    let _ = transfer(paralel_execution, vault_balance);\n                    msg!(\"Claim successfully. Total: {}\", vault.total);\n                }\n\n                return Ok(()); // Return Ok indicating successful execution of the function\n            }\n        }\n\n        Ok(()) // Return Ok indicating successful execution of the function\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Signer seeds must match the PDA.",
+   "body": "Seeds derived from the wrong key either fail or sign for a different vault.",
+   "security": true
+  },
+  {
+   "t": "Transfer the share, not the balance.",
+   "body": "Paying the whole balance lets the first claimer drain everyone.",
+   "security": true
+  },
+  {
+   "t": "Rounding.",
+   "body": "Percentage shares of small deposits round down; track remainders."
+  }
+ ],
+ "exercise": {
+  "h": "find the claim bug",
+  "steps": [
+   "Open [the Splitter app](/dapps/web3-splitter/) on Devnet and create a vault for two recipients at 50/50.",
+   "Deposit 100 tokens.",
+   "Claim as recipient one (who is not the authority)."
+  ],
+  "expect": [
+   "The claim fails because the signer seeds derive from the claimer, not the authority."
+  ],
+  "stretch": "Rewrite `claim` to use the authority’s seeds and the claimer’s share."
+ },
+ "check": [
+  {
+   "q": "What must percentages sum to?",
+   "a": "100."
+  },
+  {
+   "q": "What is wrong with the claim seeds?",
+   "a": "They use the claimer instead of the authority."
+  },
+  {
+   "q": "What is wrong with the claim amount?",
+   "a": "It transfers the whole vault balance."
+  }
+ ]
+}

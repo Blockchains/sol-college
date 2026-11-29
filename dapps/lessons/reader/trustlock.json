@@ -1,0 +1,111 @@
+{
+ "learn": [
+  "Build a dead man’s switch: SOL held in a PDA that the beneficiary can take once the owner stops checking in.",
+  "Size an account that ends in a `String` seed, and know the 32-byte seed limit.",
+  "Move lamports out of a program-owned account directly and close it.",
+  "Find the missing time check that lets an owner race the beneficiary."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.7 (protecting state transitions).",
+  "A Devnet wallet with about 0.2 SOL."
+ ],
+ "know": "A dead man’s switch is the e-mail service that sends your letters if you stop logging in for 30 days. Here the “letter” is SOL: the owner keeps pushing a deadline into the future, and once the deadline passes without a check-in, anyone can trigger the payout to the beneficiary.",
+ "concepts": [
+  {
+   "h": "The escrow account",
+   "body": [
+    "`initialize` creates `Escrow` at `[\"escrow\", owner, seed]`, so one owner can have several switches. Space is `93 + seed.len()`: 8 discriminator + 32 owner + 32 beneficiary + 8 deadline + 8 last check-in + 1 bump + 4 string length, plus the seed’s bytes. Because the seed is also a PDA seed, it can be at most 32 bytes."
+   ]
+  },
+  {
+   "h": "Check-ins and claims",
+   "body": [
+    "`deposit` adds SOL with a System Program transfer. `checkin` lets the owner set a new future deadline, but only before the current one passes. After the deadline, `claim` needs no signature at all: anyone may call it, and the program checks the passed `beneficiary` matches the stored one, moves every lamport to it and closes the account."
+   ]
+  },
+  {
+   "h": "Direct lamport edits",
+   "body": [
+    "The escrow is owned by the program, so `claim` and `cancel` can set its lamports to zero and add them to the recipient without a CPI. The `close` constraint then zeroes the data and assigns the account back to the System Program at the end of the instruction."
+   ]
+  }
+ ],
+ "walk_intro": "Everything is in `switch/programs/switch/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "The four operations",
+   "path": "switch/programs/switch/src/lib.rs",
+   "a": 10,
+   "b": 53,
+   "code": "    pub fn initialize(ctx: Context<Initialize>, deadline: i64, beneficiary: Pubkey, seed: String) -> Result<()> {\n        let escrow = &mut ctx.accounts.escrow;\n        require!(deadline > Clock::get()?.unix_timestamp, ErrorCode::InvalidDeadline);\n        escrow.owner = ctx.accounts.owner.key();\n        escrow.beneficiary = beneficiary;\n        escrow.deadline = deadline;\n        escrow.last_checkin = Clock::get()?.unix_timestamp;\n        escrow.bump = ctx.bumps.escrow;\n        escrow.seed = seed;\n        Ok(())\n    }\n\n    pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {\n        require!(amount > 0, ErrorCode::InvalidAmount);\n        Ok(anchor_lang::solana_program::program::invoke(\n            &system_instruction::transfer(&ctx.accounts.owner.key(), &ctx.accounts.escrow.key(), amount),\n            &[ctx.accounts.owner.to_account_info(), ctx.accounts.escrow.to_account_info(), ctx.accounts.system_program.to_account_info()]\n        )?)\n    }\n\n    pub fn checkin(ctx: Context<Checkin>, new_deadline: i64) -> Result<()> {\n        let escrow = &mut ctx.accounts.escrow;\n        let now = Clock::get()?.unix_timestamp;\n        require!(now < escrow.deadline, ErrorCode::DeadlineExceeded);\n        require!(new_deadline > now, ErrorCode::InvalidDeadline);\n        escrow.deadline = new_deadline;\n        escrow.last_checkin = now;\n        Ok(())\n    }\n\n    pub fn claim(ctx: Context<Claim>) -> Result<()> {\n        require!(Clock::get()?.unix_timestamp >= ctx.accounts.escrow.deadline, ErrorCode::DeadlineNotReached);\n        let balance = ctx.accounts.escrow.to_account_info().lamports();\n        **ctx.accounts.escrow.to_account_info().try_borrow_mut_lamports()? = 0;\n        **ctx.accounts.beneficiary.try_borrow_mut_lamports()? += balance;\n        Ok(())\n    }\n\n    pub fn cancel(ctx: Context<Cancel>) -> Result<()> {\n        let balance = ctx.accounts.escrow.to_account_info().lamports();\n        **ctx.accounts.escrow.to_account_info().try_borrow_mut_lamports()? = 0;\n        **ctx.accounts.owner.try_borrow_mut_lamports()? += balance;\n        Ok(())\n    }"
+  },
+  {
+   "h": "Who may do what",
+   "path": "switch/programs/switch/src/lib.rs",
+   "a": 56,
+   "b": 100,
+   "after": [
+    "`Claim` has no signer: the time check and the `beneficiary` constraint are the whole protection, which is what makes it a switch that still works after the owner is gone."
+   ],
+   "code": "#[derive(Accounts)]\n#[instruction(deadline: i64, beneficiary: Pubkey, seed: String)]\npub struct Initialize<'info> {\n    #[account(mut)]\n    pub owner: Signer<'info>,\n    #[account(init, payer = owner, space = 93 + seed.len(), seeds = [b\"escrow\", owner.key().as_ref(), seed.as_bytes()], bump)]\n    pub escrow: Account<'info, Escrow>,\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\npub struct Deposit<'info> {\n    #[account(mut)]\n    pub owner: Signer<'info>,\n    #[account(mut, seeds = [b\"escrow\", owner.key().as_ref(), escrow.seed.as_bytes()], bump = escrow.bump, constraint = escrow.owner == owner.key())]\n    pub escrow: Account<'info, Escrow>,\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\npub struct Checkin<'info> {\n    #[account(mut, constraint = escrow.owner == owner.key())]\n    pub owner: Signer<'info>,\n    #[account(mut, seeds = [b\"escrow\", owner.key().as_ref(), escrow.seed.as_bytes()], bump = escrow.bump)]\n    pub escrow: Account<'info, Escrow>,\n}\n\n#[derive(Accounts)]\npub struct Claim<'info> {\n    /// CHECK: This account is safe because we check its key against the stored beneficiary\n    #[account(mut, constraint = escrow.beneficiary == beneficiary.key())]\n    pub beneficiary: AccountInfo<'info>,\n    #[account(mut, seeds = [b\"escrow\", escrow.owner.as_ref(), escrow.seed.as_bytes()], bump = escrow.bump, close = beneficiary)]\n    pub escrow: Account<'info, Escrow>,\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\npub struct Cancel<'info> {\n    #[account(mut, constraint = escrow.owner == owner.key())]\n    pub owner: Signer<'info>,\n    #[account(mut, seeds = [b\"escrow\", owner.key().as_ref(), escrow.seed.as_bytes()], bump = escrow.bump, close = owner)]\n    pub escrow: Account<'info, Escrow>,\n    pub system_program: Program<'info, System>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Cancel after the deadline.",
+   "body": "`cancel` has no time check, so after the deadline the owner can still race the beneficiary and take everything back. If the beneficiary’s right should be final, require `now < deadline` in `cancel`.",
+   "security": true
+  },
+  {
+   "t": "Any future deadline.",
+   "body": "`checkin` accepts a deadline 100 years ahead, which defeats the switch. Cap the interval, for example `new_deadline <= now + max_period`.",
+   "security": true
+  },
+  {
+   "t": "Seeds over 32 bytes fail.",
+   "body": "A seed string longer than 32 bytes makes PDA derivation fail in the client and in `init`; validate the length before sending."
+  },
+  {
+   "t": "Validator clock drift.",
+   "body": "`Clock::unix_timestamp` is a stake-weighted estimate and can differ from wall-clock time by seconds or more. Do not rely on second-level precision, such as the 15-second test escrow, in production."
+  },
+  {
+   "t": "Unchecked `AccountInfo` recipient.",
+   "body": "`beneficiary` is an `AccountInfo` checked only by key. That is fine for receiving lamports; anything more would need ownership checks."
+  }
+ ],
+ "exercise": {
+  "h": "let a switch expire and claim it",
+  "steps": [
+   "Open [the TrustLock app](/dapps/trustlock/) on Devnet. Enter a second wallet you control as beneficiary and 0.1 SOL, then press the 15-second test escrow button.",
+   "Within 15 seconds, check in to push the deadline. Then wait for it to pass without checking in.",
+   "Try to check in after the deadline.",
+   "Claim the escrow, from either wallet, and compare the beneficiary’s balance before and after.",
+   "Create another short escrow, let it expire, and cancel it as the owner instead of claiming."
+  ],
+  "expect": [
+   "Checking in after the deadline fails with `DeadlineExceeded`.",
+   "The claim moves the deposit plus the account’s rent to the beneficiary and the escrow account no longer exists.",
+   "The cancel after expiry succeeds, which shows the owner can race the beneficiary."
+  ],
+  "stretch": "Write the one-line `require!` that would stop `cancel` after the deadline, and decide which error it should return."
+ },
+ "check": [
+  {
+   "q": "Why is the escrow space `93 + seed.len()`?",
+   "a": "8 + 32 + 32 + 8 + 8 + 1 = 89 bytes of fixed fields plus a 4-byte string length prefix gives 93, and the seed’s bytes follow."
+  },
+  {
+   "q": "Why does `claim` not need a signer?",
+   "a": "The money can only go to the stored beneficiary and only after the deadline, so who submits it does not matter; this lets the switch work even if the beneficiary’s wallet cannot pay fees easily."
+  },
+  {
+   "q": "How can `claim` change the escrow’s lamports without the System Program?",
+   "a": "The escrow is owned by the program, and a program may debit accounts it owns and credit any account directly."
+  },
+  {
+   "q": "What weakness does `cancel` have?",
+   "a": "It has no deadline check, so after expiry the owner can still withdraw before the beneficiary claims."
+  }
+ ]
+}

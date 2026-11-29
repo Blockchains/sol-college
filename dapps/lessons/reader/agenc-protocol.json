@@ -1,0 +1,84 @@
+{
+ "learn": [
+  "Initialise a protocol under a multisig whose members include the upgrade authority.",
+  "Read the ProgramData account from `remaining_accounts`.",
+  "See how a large protocol structures tasks, claims and disputes."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 7.9 (Equxi) for upgrade-authority gating."
+ ],
+ "know": "A company board: changes need more than one director, and one of them must be the founder who owns the building keys (the upgrade authority).",
+ "concepts": [
+  {
+   "h": "Initialisation",
+   "body": [
+    "`initialize_protocol` creates `[\"protocol\"]`. The upgrade authority and a distinct second signer both sign and must be in the multisig owner list; the ProgramData account is `remaining_accounts[0]`; the treasury is a system-owned signer. `dispute_threshold` is 1–99 and `min_stake` at least 0.001 SOL."
+   ]
+  },
+  {
+   "h": "Tasks",
+   "body": [
+    "Agents register, claim tasks, and complete them; disputes are voted on against the threshold. The fork also contains simulation code exercising these transitions."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Initialising",
+   "path": "programs/agenc-coordination/src/instructions/initialize_protocol.rs",
+   "a": 92,
+   "b": 161,
+   "code": "pub fn handler(\n    ctx: Context<InitializeProtocol>,\n    dispute_threshold: u8,\n    protocol_fee_bps: u16,\n    min_stake: u64,\n    min_stake_for_dispute: u64,\n    multisig_threshold: u8,\n    multisig_owners: Vec<Pubkey>,\n) -> Result<()> {\n    require!(\n        ctx.accounts.protocol_config.authority == Pubkey::default(),\n        CoordinationError::ProtocolAlreadyInitialized\n    );\n    // Verify the caller is the program's upgrade authority (fix #839)\n    // The ProgramData account must be passed as remaining_accounts[0]\n    let program_data_info = ctx\n        .remaining_accounts\n        .first()\n        .ok_or(CoordinationError::UnauthorizedUpgrade)?;\n\n    // Verify the ProgramData PDA matches: findProgramAddress([program_id], bpf_loader_upgradeable)\n    let (expected_program_data, _) =\n        Pubkey::find_program_address(&[crate::ID.as_ref()], &bpf_loader_upgradeable::id());\n    require!(\n        program_data_info.key() == expected_program_data,\n        CoordinationError::UnauthorizedUpgrade\n    );\n\n    // Verify the account is owned by BPF Loader Upgradeable\n    require!(\n        program_data_info.owner == &bpf_loader_upgradeable::id(),\n        CoordinationError::InvalidAccountOwner\n    );\n\n    // Deserialize ProgramData and verify upgrade authority matches signer.\n    let data = program_data_info.try_borrow_data()?;\n    // ProgramData layout: 4 bytes (enum tag) + 8 bytes (slot) + 1 byte\n    // (option tag) + 32 bytes (authority). Validate the loader-state variant\n    // before interpreting the variant-specific offsets below.\n    require!(data.len() >= 45, CoordinationError::CorruptedData);\n    let state_tag = u32::from_le_bytes(\n        data[0..4]\n            .try_into()\n            .map_err(|_| error!(CoordinationError::CorruptedData))?,\n    );\n    require!(\n        state_tag == PROGRAM_DATA_STATE_TAG,\n        CoordinationError::CorruptedData\n    );\n    let has_authority = data[12];\n    require!(has_authority == 1, CoordinationError::UnauthorizedUpgrade); // Must have upgrade authority\n    let authority_bytes: [u8; 32] = data[13..45]\n        .try_into()\n        .map_err(|_| error!(CoordinationError::CorruptedData))?;\n    let upgrade_authority = Pubkey::new_from_array(authority_bytes);\n    require!(\n        upgrade_authority == ctx.accounts.authority.key(),\n        CoordinationError::UnauthorizedUpgrade\n    );\n    drop(data);\n\n    // Runtime multisig validation accepts only system-owned signer wallets. Apply\n    // the same rule at bootstrap so a PDA signer cannot help initialize a\n    // threshold that no permitted runtime signer set can ever satisfy.\n    require!(\n        ctx.accounts.authority.owner == &anchor_lang::system_program::ID\n            && ctx.accounts.second_signer.owner == &anchor_lang::system_program::ID,\n        CoordinationError::MultisigInvalidSigners\n    );\n"
+  },
+  {
+   "h": "Claiming a task",
+   "path": "programs/agenc-coordination/src/instructions/claim_task.rs",
+   "a": 137,
+   "b": 141,
+   "code": "pub fn handler(_ctx: Context<ClaimTask>) -> Result<()> {\n    // Legacy claim_task has no TaskJobSpec account, so it cannot prove the worker\n    // saw the moderated immutable job spec. Keep the ABI but fail closed.\n    Err(error!(CoordinationError::TaskJobSpecRequired))\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "remaining_accounts need checks.",
+   "body": "Accounts passed outside the typed context must have their address and owner checked by hand.",
+   "security": true
+  },
+  {
+   "t": "Multisig owners.",
+   "body": "Stating the multisig at init means its correctness is permanent; test the threshold carefully.",
+   "security": true
+  },
+  {
+   "t": "Bounded parameters.",
+   "body": "Rejecting thresholds outside 1–99 prevents a protocol that can never or always resolve disputes."
+  }
+ ],
+ "exercise": {
+  "h": "read the protocol config",
+  "steps": [
+   "Open [the AgenC app](/dapps/agenc-protocol/) on Devnet and read the **ProtocolConfig** account.",
+   "Note the multisig owners and threshold, and compare one owner with the program’s upgrade authority shown in the explorer.",
+   "Try `initialize_protocol` again."
+  ],
+  "expect": [
+   "The upgrade authority appears in the owner list; a second init fails because the account exists."
+  ],
+  "stretch": "List every check needed on `remaining_accounts[0]`."
+ },
+ "check": [
+  {
+   "q": "Where is ProgramData passed?",
+   "a": "As `remaining_accounts[0]`."
+  },
+  {
+   "q": "How many signers does init need?",
+   "a": "The upgrade authority and a distinct second signer, both multisig owners."
+  },
+  {
+   "q": "What range is `dispute_threshold`?",
+   "a": "1–99."
+  }
+ ]
+}

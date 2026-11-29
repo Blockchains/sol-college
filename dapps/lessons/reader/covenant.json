@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Gate configuration on the upgrade authority and store a fixed set of arbitrators.",
+  "Pay the taker permissionlessly after a challenge period.",
+  "Let a taker sell their payment claim before finalisation."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "Invoice factoring: a contractor finishes work and, rather than waiting for payment, sells the invoice to someone else; when the client pays, the money goes to whoever owns the invoice.",
+ "concepts": [
+  {
+   "h": "Config and jobs",
+   "body": [
+    "`init_config`, signed by the upgrade authority, writes `[\"config\"]` with three arbitrators and challenge-period bounds. `create_job` writes `[\"job\", poster, spec_hash]` and funds `[\"escrow_token\", job]`."
+   ]
+  },
+  {
+   "h": "Challenge and claims",
+   "body": [
+    "The taker accepts and submits work, which starts the challenge clock. During it the poster can raise a dispute for the arbitrators. Afterwards anyone can call `finalize_payment`, which pays the taker unless a sold claim `[\"claim\", job]` exists, in which case the buyer of the claim is paid."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a job",
+   "path": "programs/covenant/src/instructions/create_job.rs",
+   "a": 64,
+   "b": 119,
+   "code": "pub fn handler(\n    ctx: Context<CreateJob>,\n    amount: u64,\n    spec_hash: [u8; 32],\n    deadline: i64,\n    challenge_period: u64,\n) -> Result<()> {\n    let clock = Clock::get()?;\n    let config = &ctx.accounts.config;\n\n    require!(amount > 0, CovError::InvalidAmount);\n    require!(deadline > clock.unix_timestamp, CovError::DeadlineExpired);\n    require!(\n        challenge_period >= config.min_challenge_period\n            && challenge_period <= config.max_challenge_period,\n        CovError::InvalidChallengePeriod\n    );\n\n    // Transfer tokens from poster to escrow token account\n    let transfer_ctx = CpiContext::new(\n        ctx.accounts.token_program.to_account_info(),\n        Transfer {\n            from: ctx.accounts.poster_token_account.to_account_info(),\n            to: ctx.accounts.escrow_token_account.to_account_info(),\n            authority: ctx.accounts.poster.to_account_info(),\n        },\n    );\n    token::transfer(transfer_ctx, amount)?;\n\n    let job = &mut ctx.accounts.job_escrow;\n    job.poster = ctx.accounts.poster.key();\n    job.taker = Pubkey::default();\n    job.token_mint = ctx.accounts.token_mint.key();\n    job.amount = amount;\n    job.spec_hash = spec_hash;\n    job.status = JobStatus::Open;\n    job.created_at = clock.unix_timestamp;\n    job.deadline = deadline;\n    job.challenge_period = challenge_period;\n    job.challenge_end = 0;\n    job.delivered_at = 0;\n    job.work_hash = [0u8; 32];\n    job.delivery_uri = [0u8; crate::state::DELIVERY_URI_MAX_LEN];\n    job.delivery_uri_len = 0;\n    job.dispute = DisputeInfo::default();\n    job.bump = ctx.bumps.job_escrow;\n\n    msg!(\n        \"Job created: poster={}, amount={}, challenge_period={}s\",\n        job.poster,\n        amount,\n        challenge_period\n    );\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Finalising",
+   "path": "programs/covenant/src/instructions/finalize_payment.rs",
+   "a": 96,
+   "b": 165,
+   "code": "pub fn handler(ctx: Context<FinalizePayment>) -> Result<()> {\n    let clock = Clock::get()?;\n\n    // Capture values needed for signing before we take a mutable borrow below.\n    let (poster_key, spec_hash, bump, amount) = {\n        let job = &ctx.accounts.job_escrow;\n        require!(job.status == JobStatus::Delivered, CovError::InvalidStatus);\n        require!(!job.has_active_dispute(), CovError::DisputeAlreadyActive);\n        require!(\n            clock.unix_timestamp >= job.challenge_end,\n            CovError::ChallengePeriodNotExpired\n        );\n        (job.poster, job.spec_hash, job.bump, job.amount)\n    };\n\n    // ---- Claim routing ----\n    let job_key = ctx.accounts.job_escrow.key();\n    let mut pay_to_buyer: Option<Pubkey> = None;\n    let mut settle_listing = false;\n\n    if ctx.accounts.claim_listing.lamports() > 0 {\n        // Listing exists. Owner must be this program (Anchor's seeds+bump\n        // on UncheckedAccount already verified the address).\n        require!(\n            ctx.accounts.claim_listing.owner == ctx.program_id,\n            CovError::ClaimListingMismatch,\n        );\n        let data = ctx.accounts.claim_listing.try_borrow_data()?;\n        let listing = ClaimListing::try_deserialize(&mut &data[..])?;\n        require!(listing.job == job_key, CovError::ClaimListingMismatch);\n        match listing.status {\n            ClaimStatus::Bought => {\n                pay_to_buyer = Some(listing.buyer);\n                settle_listing = true;\n            }\n            ClaimStatus::Listed | ClaimStatus::Cancelled | ClaimStatus::Settled => {\n                // No payment re-routing for these states.\n            }\n        }\n    }\n\n    // Enforce beneficiary owner matches the routed destination.\n    let expected_owner = pay_to_buyer.unwrap_or(ctx.accounts.job_escrow.taker);\n    require!(\n        ctx.accounts.taker_token_account.owner == expected_owner,\n        CovError::Unauthorized,\n    );\n\n    let seeds: &[&[u8]] = &[b\"job\", poster_key.as_ref(), spec_hash.as_ref(), &[bump]];\n    let signer_seeds = &[seeds];\n\n    // 1. Transfer full escrow to the beneficiary.\n    let transfer_ctx = CpiContext::new_with_signer(\n        ctx.accounts.token_program.to_account_info(),\n        Transfer {\n            from: ctx.accounts.escrow_token_account.to_account_info(),\n            to: ctx.accounts.taker_token_account.to_account_info(),\n            authority: ctx.accounts.job_escrow.to_account_info(),\n        },\n        signer_seeds,\n    );\n    token::transfer(transfer_ctx, amount)?;\n\n    // 2. Close escrow token account; SPL rent refund to the poster, who\n    //    funded the account's rent in create_job (init, payer = poster).\n    //    This matches cancel_job and resolve_dispute, which also refund the\n    //    escrow-account rent to the poster.\n    let close_ctx = CpiContext::new_with_signer(\n        ctx.accounts.token_program.to_account_info(),\n        CloseAccount {"
+  },
+  {
+   "h": "Buying a claim",
+   "path": "programs/covenant/src/instructions/buy_claim.rs",
+   "a": 60,
+   "b": 107,
+   "code": "pub fn handler(ctx: Context<BuyClaim>) -> Result<()> {\n    let clock = Clock::get()?;\n\n    // Same wallet cannot be both seller and buyer — defeats the purpose.\n    require!(\n        ctx.accounts.buyer.key() != ctx.accounts.claim_listing.seller,\n        CovError::BuyerIsSeller,\n    );\n\n    // The poster funds the escrow, so letting them buy the claim is\n    // self-dealing: they would route the escrow payout back to themselves\n    // and could then grief the taker via a dispute. Block it, mirroring the\n    // buyer≠seller guard above.\n    require!(\n        ctx.accounts.buyer.key() != ctx.accounts.job_escrow.poster,\n        CovError::Unauthorized,\n    );\n\n    let price = ctx.accounts.claim_listing.price;\n\n    // 1. Transfer price from buyer → seller (atomic payment).\n    let transfer_ctx = CpiContext::new(\n        ctx.accounts.token_program.to_account_info(),\n        Transfer {\n            from: ctx.accounts.buyer_token_account.to_account_info(),\n            to: ctx.accounts.seller_token_account.to_account_info(),\n            authority: ctx.accounts.buyer.to_account_info(),\n        },\n    );\n    token::transfer(transfer_ctx, price)?;\n\n    // 2. Record buyer + transition to Bought.\n    let listing = &mut ctx.accounts.claim_listing;\n    listing.buyer = ctx.accounts.buyer.key();\n    listing.bought_at = clock.unix_timestamp;\n    listing.status = ClaimStatus::Bought;\n\n    msg!(\n        \"Claim bought: job={}, buyer={}, seller={}, price={}, face_value={}\",\n        listing.job,\n        listing.buyer,\n        listing.seller,\n        listing.price,\n        listing.face_value,\n    );\n\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Optional accounts decide the payee.",
+   "body": "Finalisation depends on whether a claim account is present; the program must derive and check it, not trust the caller to omit it.",
+   "security": true
+  },
+  {
+   "t": "Arbitrator set.",
+   "body": "Three fixed arbitrators decide disputes; `update_arbitrators` is a powerful admin key.",
+   "security": true
+  },
+  {
+   "t": "Permissionless crank.",
+   "body": "Anyone can finalise, which is convenient but means timing is not under the taker’s control."
+  }
+ ],
+ "exercise": {
+  "h": "follow a job to finalisation",
+  "steps": [
+   "Open [the Covenant app](/dapps/covenant/) on Devnet and list **Job** accounts; note status and challenge deadline.",
+   "Call `finalize_payment` on a job still inside its challenge period.",
+   "Read the config’s arbitrators."
+  ],
+  "expect": [
+   "Finalising early fails; the config lists three arbitrators."
+  ],
+  "stretch": "Trace who is paid if the claim account exists versus not."
+ },
+ "check": [
+  {
+   "q": "Who can call `finalize_payment`?",
+   "a": "Anyone, after the challenge period."
+  },
+  {
+   "q": "What starts the challenge clock?",
+   "a": "The taker’s `submit_work`."
+  },
+  {
+   "q": "Who is paid if the claim has been sold?",
+   "a": "The claim’s buyer."
+  }
+ ]
+}

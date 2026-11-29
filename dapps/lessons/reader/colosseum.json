@@ -1,0 +1,92 @@
+{
+ "learn": [
+  "Hold a reward pool in a SOL vault PDA and pay staking rewards from it.",
+  "Compute per-second rewards with integer maths: `staked × apy × seconds / 31,536,000`.",
+  "Enforce a lock period and see why reward solvency depends on the admin funding the vault."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "A Devnet wallet with about 0.2 SOL."
+ ],
+ "know": "A fixed-term deposit at a bank pays interest by the day and will not let you withdraw early. This program does the same in SOL: you lock for a chosen duration, interest accrues every second, and it is paid from a pool the admin has filled.",
+ "concepts": [
+  {
+   "h": "Vault and stakes",
+   "body": [
+    "The admin initialises a SOL vault PDA derived from the admin and funds it. Each player’s stake records amount, start time and lock duration; unstaking before the lock ends is refused."
+   ]
+  },
+  {
+   "h": "Rewards",
+   "body": [
+    "Rewards accrue per second as staked × APY rate × seconds / 31,536,000 (seconds in a 365-day year) and are paid from the same vault that holds the stakes. If rewards owed exceed what the admin added, later withdrawals use other players’ principal."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Claiming rewards",
+   "path": "contract/programs/staking/src/instructions/claim_rewards.rs",
+   "a": 6,
+   "b": 41,
+   "code": "pub fn claim_rewards(ctx: Context<ClaimRewards>) -> Result<()> {\n    // Grab data from accounts\n    let game_data = ctx.accounts.game_data.borrow_mut();\n    let player_data = ctx.accounts.player_data.borrow_mut();\n\n    if player_data.staked_amount == 0 {\n        return Err(StakingError::AmountMustBeGreaterThanZero.into());\n    }\n\n    let current_time:u64 = Clock::get().unwrap().unix_timestamp.try_into().unwrap();\n\n    let time = current_time - player_data.reward_time;\n    if time <= 0 {\n        return Err(StakingError::InvalidRewardTime.into());\n    }\n\n    // Calculate rewards\n    let rewards = player_data.staked_amount * game_data.apy_rate * time / 31_536_000;\n\n    // Update accounting\n    game_data.staked_amount -= rewards;\n    player_data.reward_time = current_time;\n    player_data.reward_amount += rewards;\n\n    msg!(\"The reward amount is {}\", rewards);\n\n    // Transfer SOL to player\n    transfer_lamports_from_owned_pda(&ctx.accounts.game_data.to_account_info(), &ctx.accounts.player, rewards)?;\n\n    emit!(ClaimRewardsEvent {\n        player: ctx.accounts.player.key(),\n        amount: rewards,\n    });\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Staking",
+   "path": "contract/programs/staking/src/instructions/sol_stake.rs",
+   "a": 7,
+   "b": 40,
+   "code": "pub fn sol_stake(ctx: Context<SolStake>, amount: u64, duration: u64) -> Result<()> {\n\n    if amount == 0 {\n        return Err(StakingError::AmountMustBeGreaterThanZero.into());\n    }\n\n    let player_key = ctx.accounts.player.key();\n\n    let vault_data = ctx.accounts.vault_data.borrow_mut();\n    let player_data = ctx.accounts.player_data.borrow_mut();\n\n    let current_time:u64 = Clock::get().unwrap().unix_timestamp.try_into().unwrap();\n\n    player_data.staked_amount += amount;\n    player_data.staked_time = current_time;\n    player_data.duration_time = duration;\n    player_data.reward_time = current_time;\n\n    vault_data.staked_amount += amount;\n\n    msg!(\"The stake amount is {}\", amount);\n    msg!(\"The duration is {}\", duration);\n\n    // Transfer SOL to vault account\n    transfer_lamports(&ctx.accounts.player, &ctx.accounts.vault_data.to_account_info(), &ctx.accounts.system_program, amount)?;\n\n    emit!(SolStakeEvent {\n        player: player_key,\n        amount: amount,\n        duration: duration,\n    });\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Unstaking",
+   "path": "contract/programs/staking/src/instructions/sol_unstake.rs",
+   "a": 6,
+   "b": 35,
+   "code": "pub fn sol_unstake(ctx: Context<SolUnstake>) -> Result<()> {\n    // Grab data from accounts\n    let vault_data = ctx.accounts.vault_data.borrow_mut();\n    let player_data = ctx.accounts.player_data.borrow_mut();\n\n    let current_time:u64 = Clock::get().unwrap().unix_timestamp.try_into().unwrap();\n    let expired = player_data.staked_time + player_data.duration_time;\n\n    if expired > current_time {\n        return Err(StakingError::InvalidUnstakeTime.into());\n    }\n\n    let amount = player_data.staked_amount;\n\n    msg!(\"The unstake amount is {}\", amount);\n\n    // Update accounting\n    vault_data.staked_amount -= amount;\n    player_data.staked_amount = 0;\n\n    // Transfer SOL to player\n    transfer_lamports_from_owned_pda(&ctx.accounts.vault_data.to_account_info(), &ctx.accounts.player, amount)?;\n\n    emit!(SolUnstakeEvent {\n        player: ctx.accounts.player.key(),\n        amount: amount,\n    });\n\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Rewards and principal share one vault.",
+   "body": "Paying rewards out of the same account as deposits means an under-funded pool silently pays early claimers with later stakers’ money. Track principal separately and cap rewards at the funded amount.",
+   "security": true
+  },
+  {
+   "t": "Multiply before dividing.",
+   "body": "Dividing by 31,536,000 before multiplying loses most of the reward to rounding; use u128 and divide last."
+  },
+  {
+   "t": "Clock granularity.",
+   "body": "`unix_timestamp` is an estimate; per-second rewards can be off by a few seconds per claim."
+  }
+ ],
+ "exercise": {
+  "h": "stake, wait and claim",
+  "steps": [
+   "Open [the Colosseum staking app](/dapps/colosseum/) on Devnet and stake 0.05 SOL for the shortest duration.",
+   "Try to unstake immediately.",
+   "Wait a minute, claim rewards and compare the amount with the formula.",
+   "After the lock ends, unstake."
+  ],
+  "expect": [
+   "Early unstaking is refused.",
+   "The claimed reward is tiny and matches staked × rate × seconds / 31,536,000 to within rounding."
+  ],
+  "stretch": "Read the vault balance in the explorer and estimate how long it could pay all current stakers."
+ },
+ "check": [
+  {
+   "q": "Where do rewards come from?",
+   "a": "From the admin-funded vault PDA, the same account that holds stakes."
+  },
+  {
+   "q": "Why is 31,536,000 in the formula?",
+   "a": "It is the number of seconds in a 365-day year, turning an annual rate into a per-second one."
+  },
+  {
+   "q": "What happens if rewards owed exceed the admin’s funding?",
+   "a": "Payouts draw on other stakers’ principal until the vault runs dry."
+  }
+ ]
+}

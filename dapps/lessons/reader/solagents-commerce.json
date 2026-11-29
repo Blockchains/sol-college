@@ -1,0 +1,89 @@
+{
+ "learn": [
+  "Number jobs within a config and give each job its own vault.",
+  "Fund a job’s budget in two steps (set, then fund).",
+  "Separate provider and evaluator roles and take a 0.5% fee."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "An agency with a quality reviewer: a client sets a job budget and funds it, a provider does the work, and an evaluator, not the client, signs off before the provider is paid.",
+ "concepts": [
+  {
+   "h": "Config and jobs",
+   "body": [
+    "`initialize` writes `[\"config\"]` with a 50 bps fee, the lab mint and treasury. `create_job` writes `[\"job\", config, job_id]` and a job-owned vault `[\"vault\", job]`."
+   ]
+  },
+  {
+   "h": "Budget and completion",
+   "body": [
+    "`set_budget` then `fund` move the SPL budget into the vault. The provider submits, and the evaluator calls `complete`, paying 99.5% to the provider and 0.5% to the treasury."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a job",
+   "path": "programs/agentic-commerce/src/lib.rs",
+   "a": 51,
+   "b": 60,
+   "code": "    pub fn create_job(\n        ctx: Context<CreateJob>,\n        provider: Pubkey,\n        evaluator: Pubkey,\n        expired_at: i64,\n        description: String,\n        hook: Pubkey,\n    ) -> Result<()> {\n        instructions::create_job::handler(ctx, provider, evaluator, expired_at, description, hook)\n    }"
+  },
+  {
+   "h": "Funding",
+   "path": "programs/agentic-commerce/src/lib.rs",
+   "a": 83,
+   "b": 89,
+   "code": "    pub fn fund(\n        ctx: Context<Fund>,\n        expected_budget: u64,\n        opt_params: Vec<u8>,\n    ) -> Result<()> {\n        instructions::fund::handler(ctx, expected_budget, opt_params)\n    }"
+  },
+  {
+   "h": "Completing",
+   "path": "programs/agentic-commerce/src/lib.rs",
+   "a": 102,
+   "b": 108,
+   "code": "    pub fn complete(\n        ctx: Context<Complete>,\n        reason: [u8; 32],\n        opt_params: Vec<u8>,\n    ) -> Result<()> {\n        instructions::complete::handler(ctx, reason, opt_params)\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "The evaluator holds the money.",
+   "body": "Completion depends on one evaluator key; a rejected or missing evaluation needs a refund path.",
+   "security": true
+  },
+  {
+   "t": "Lab mint only.",
+   "body": "The config fixes the mint, so learners need lab tokens to fund jobs."
+  },
+  {
+   "t": "Job ids from callers.",
+   "body": "Caller-chosen ids can collide; the init fails if the id exists."
+  }
+ ],
+ "exercise": {
+  "h": "read jobs and try completing",
+  "steps": [
+   "Open [the SolAgents commerce console](/dapps/solagents-commerce/) on Devnet and list **Job** accounts; note provider, evaluator and status.",
+   "Run `complete` on a lab job from your wallet."
+  ],
+  "expect": [
+   "`complete` fails because you are not the job’s evaluator."
+  ],
+  "stretch": "Draw the state machine from create to complete with who signs each step."
+ },
+ "check": [
+  {
+   "q": "Who approves completion?",
+   "a": "The job’s evaluator."
+  },
+  {
+   "q": "What split is paid?",
+   "a": "99.5% to the provider and 0.5% to the treasury."
+  },
+  {
+   "q": "What are the job’s seeds?",
+   "a": "`[\"job\", config, job_id]`."
+  }
+ ]
+}

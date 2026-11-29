@@ -1,0 +1,93 @@
+{
+ "learn": [
+  "Release escrow only if the previous instruction is an Ed25519 signature over the verdict.",
+  "Escrow SPL tokens in an associated token account owned by a job PDA.",
+  "Start a review window when evidence is submitted."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 6.16 (AgentsPay) for Ed25519 instruction introspection."
+ ],
+ "know": "An inspection certificate before payment: the goods are paid for only if an approved inspector signs a pass or fail verdict, and the escrow reads that signature directly.",
+ "concepts": [
+  {
+   "h": "Jobs and escrow",
+   "body": [
+    "`create_job` writes `[\"job\", job_id]` and an escrow ATA owned by it; `fund` moves `job.amount` of the chosen mint in."
+   ]
+  },
+  {
+   "h": "Evidence and verdicts",
+   "body": [
+    "The provider submits an evidence hash, starting the review window. `release` pays the provider on Pass or refunds the buyer on Fail, and only if the instruction immediately before it is an Ed25519 verification over the expected verdict message."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Releasing on a signed verdict",
+   "path": "programs/settlement/src/lib.rs",
+   "a": 133,
+   "b": 155,
+   "code": "    pub fn release(ctx: Context<Settle>, attestation: AttestationArg) -> Result<()> {\n        let core_before = ctx.accounts.job.to_core();\n        let verdict: settlement_core::Verdict = attestation.verdict.into();\n\n        let message = settlement_core::attestation_message(\n            core_before.job_id,\n            core_before.spec_hash,\n            attestation.evidence_hash,\n            verdict,\n        );\n        ed25519::require_previous_ed25519(\n            &ctx.accounts.instructions_sysvar,\n            &core_before.verifier,\n            &message,\n            &attestation.signature,\n        )?;\n\n        let verified = settlement_core::VerifiedAttestation::trusting_external_check(attestation.evidence_hash, verdict);\n        let now = Clock::get()?.unix_timestamp;\n        let updated = apply_core(core_before, settlement_core::Event::Release { attestation: verified }, now)?;\n\n        settle(ctx.accounts, updated)\n    }"
+  },
+  {
+   "h": "Submitting evidence",
+   "path": "programs/settlement/src/lib.rs",
+   "a": 99,
+   "b": 108,
+   "code": "    pub fn submit_evidence(ctx: Context<SubmitEvidence>, evidence_hash: [u8; 32]) -> Result<()> {\n        let now = Clock::get()?.unix_timestamp;\n        let updated = apply_core(\n            ctx.accounts.job.to_core(),\n            settlement_core::Event::SubmitEvidence { evidence_hash },\n            now,\n        )?;\n        ctx.accounts.job.absorb_core(updated);\n        Ok(())\n    }"
+  },
+  {
+   "h": "Creating the job",
+   "path": "programs/settlement/src/lib.rs",
+   "a": 49,
+   "b": 72,
+   "code": "    pub fn create_job(ctx: Context<CreateJob>, terms: JobTerms) -> Result<()> {\n        let JobTerms { job_id, spec_hash, amount, verifier, arbiter, windows, provider } = terms;\n        let core_job =\n            settlement_core::Job::created(job_id, spec_hash, amount, verifier, arbiter, windows.into());\n\n        let job = &mut ctx.accounts.job;\n        job.job_id = core_job.job_id;\n        job.state = core_job.state.into();\n        job.spec_hash = core_job.spec_hash;\n        job.amount = core_job.amount;\n        job.verifier = core_job.verifier;\n        job.arbiter = core_job.arbiter;\n        job.evidence_hash = core_job.evidence_hash;\n        job.windows = core_job.windows.into();\n        job.review_deadline = core_job.review_deadline;\n        job.arbitration_deadline = core_job.arbitration_deadline;\n\n        job.buyer = ctx.accounts.buyer.key();\n        job.provider = provider;\n        job.mint = ctx.accounts.mint.key();\n        job.bump = ctx.bumps.job;\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Check exactly which instruction.",
+   "body": "Requiring “the previous instruction” is safe only if the program also checks its program id, signer key and message bytes.",
+   "security": true
+  },
+  {
+   "t": "Verifier key management.",
+   "body": "Whoever holds the verifier key decides every job.",
+   "security": true
+  },
+  {
+   "t": "Review windows need timeouts.",
+   "body": "If no verdict ever arrives, the buyer needs a refund path after the window."
+  }
+ ],
+ "exercise": {
+  "h": "fund a job and inspect a release",
+  "steps": [
+   "Open [the Veedor console](/dapps/veedor/) on Devnet. Create and fund a job with your own devnet mint.",
+   "From the provider, `submit_evidence` with a hash.",
+   "Try `release` without an Ed25519 instruction before it.",
+   "Open the lab’s successful release in the explorer."
+  ],
+  "expect": [
+   "Release without the signature instruction fails.",
+   "The lab release has an Ed25519 instruction immediately before it."
+  ],
+  "stretch": "Write the verdict message layout from the source."
+ },
+ "check": [
+  {
+   "q": "What must precede `release`?",
+   "a": "An Ed25519 verification instruction over the verdict."
+  },
+  {
+   "q": "Who owns the escrow token account?",
+   "a": "The job PDA."
+  },
+  {
+   "q": "What starts the review window?",
+   "a": "The provider’s `submit_evidence`."
+  }
+ ]
+}

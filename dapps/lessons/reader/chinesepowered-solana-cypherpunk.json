@@ -1,0 +1,90 @@
+{
+ "learn": [
+  "Issue credentials numbered by a university counter.",
+  "Require two signatures (registrar and dean) before a credential is valid.",
+  "Return a bool from a view call and record selective disclosure."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 5.1 (AgentTrust) for a simpler credential."
+ ],
+ "know": "A diploma counts only when both the registrar and the dean have signed it, and the university can revoke it. Graduates can record which part of their diploma they showed to an employer.",
+ "concepts": [
+  {
+   "h": "Credentials",
+   "body": [
+    "A university is `[\"university\", authority]`. Its authority issues `[\"credential\", university, counter]` to a student wallet with degree, major, graduation date and a metadata link."
+   ]
+  },
+  {
+   "h": "Validity",
+   "body": [
+    "A credential is valid only when `registrar_signed` and `dean_signed` are set and it is not revoked; `verify_credential` returns that bool through a view call. Students record disclosure proofs at `[\"disclosure\", student, nonce]`."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Issuing",
+   "path": "programs/uniproof/src/lib.rs",
+   "a": 25,
+   "b": 51,
+   "code": "    pub fn issue_credential(\n        ctx: Context<IssueCredential>,\n        student_wallet: Pubkey,\n        degree_type: String,\n        field_of_study: String,\n        graduation_date: i64,\n        metadata_uri: String,\n    ) -> Result<()> {\n        let credential = &mut ctx.accounts.credential;\n        let university = &mut ctx.accounts.university;\n\n        credential.university = university.key();\n        credential.student = student_wallet;\n        credential.degree_type = degree_type;\n        credential.field_of_study = field_of_study;\n        credential.graduation_date = graduation_date;\n        credential.issue_date = Clock::get()?.unix_timestamp;\n        credential.metadata_uri = metadata_uri;\n        credential.is_revoked = false;\n        credential.registrar_signed = false;\n        credential.dean_signed = false;\n        credential.bump = ctx.bumps.credential;\n\n        university.credentials_issued += 1;\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Verifying",
+   "path": "programs/uniproof/src/lib.rs",
+   "a": 70,
+   "b": 78,
+   "code": "    pub fn verify_credential(ctx: Context<VerifyCredential>) -> Result<bool> {\n        let credential = &ctx.accounts.credential;\n\n        Ok(\n            credential.registrar_signed\n            && credential.dean_signed\n            && !credential.is_revoked\n        )\n    }"
+  },
+  {
+   "h": "Revoking",
+   "path": "programs/uniproof/src/lib.rs",
+   "a": 81,
+   "b": 86,
+   "code": "    pub fn revoke_credential(ctx: Context<RevokeCredential>) -> Result<()> {\n        let credential = &mut ctx.accounts.credential;\n        credential.is_revoked = true;\n        credential.revocation_date = Some(Clock::get()?.unix_timestamp);\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Who sets the signature flags?",
+   "body": "If the university authority can set both flags, two-signature validity is one key in practice.",
+   "security": true
+  },
+  {
+   "t": "Disclosure is a record, not a proof.",
+   "body": "A disclosure account says what the student claims to have shared; it is not cryptographic selective disclosure."
+  },
+  {
+   "t": "Counters and enumeration.",
+   "body": "Sequential ids let anyone enumerate every credential."
+  }
+ ],
+ "exercise": {
+  "h": "issue and verify",
+  "steps": [
+   "Open [the UniProof app](/dapps/chinesepowered-solana-cypherpunk/) on Devnet and create a university.",
+   "Issue a credential to a second wallet and call verify.",
+   "Complete the signatures, verify again, then revoke and verify."
+  ],
+  "expect": [
+   "Verify returns false until both signatures are set, true after, and false once revoked."
+  ],
+  "stretch": "Decide which keys should be allowed to set each flag."
+ },
+ "check": [
+  {
+   "q": "When is a credential valid?",
+   "a": "When both registrar and dean have signed and it is not revoked."
+  },
+  {
+   "q": "What are the credential seeds?",
+   "a": "`[\"credential\", university, counter]`."
+  },
+  {
+   "q": "How does `verify_credential` return a result?",
+   "a": "As a bool via a view call."
+  }
+ ]
+}

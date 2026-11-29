@@ -1,0 +1,128 @@
+{
+ "learn": [
+  "Compute a composite trust score on chain from tasks, volume, quality, age and sponsorship with integer basis-point maths.",
+  "Run a jury vote with one `VoteRecord` PDA per juror and an early majority cut-off.",
+  "Spot a permissionless instruction that takes a price from its caller.",
+  "See how a large protocol evolves account layouts with explicit migration instructions."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 5.7 (Agent Reputation) and Lesson 7.10 (Agent Court) for simpler reputation and dispute designs.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on): identity PDAs are derived from their own `authority` field."
+ ],
+ "know": "A credit score is a weighted formula over history (payment record, age of accounts, utilisation) recalculated by the bureau. Trust Protocol recalculates an agent’s score on chain whenever someone asks, and uses it to decide who may sit on a jury. The lesson is about what happens when the formula takes one of its inputs from whoever asks.",
+ "concepts": [
+  {
+   "h": "The score formula",
+   "body": [
+    "`calculate_trust_score` turns each component into basis points: tasks as `log10(n)/3`, volume as `log10(SWORN + SOL × rate)/6`, quality as 1 minus penalties for corrections and lost disputes (ramped up over the first 20 tasks), age over 24 months, and sponsorship. The weighted sum (30, 20, 25, 20, 5) gives a base out of 100, from which dispute, abandonment and friction penalties are subtracted, followed by inactivity decay. Integer logs avoid floating point."
+   ]
+  },
+  {
+   "h": "Who may judge",
+   "body": [
+    "A juror needs a matured, unbanned identity with a trust score of at least 70. `jury_vote` creates `[\"vote\", dispute, juror]` with `init`, so each juror votes once per dispute, and marks the dispute decided as soon as one side reaches `jury_size / 2 + 1`. An appeal raises the jury to nine and resets the tallies; because the vote PDA already exists, first-round jurors cannot vote again."
+   ]
+  },
+  {
+   "h": "Layouts that change",
+   "body": [
+    "The instruction list includes many `migrate_*` instructions. Each reallocates an older account to the new size and fills new fields, which is how deployed programs add fields without breaking existing accounts."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/trust-protocol/src/instructions/`.",
+ "walk": [
+  {
+   "h": "Anyone can recompute any score",
+   "path": "programs/trust-protocol/src/instructions/identity.rs",
+   "a": 436,
+   "b": 450,
+   "code": "pub struct CalculateTrustScore<'info> {\n    // permissionless\n    #[account(\n        mut,\n        seeds = [b\"agent-identity\" as &[u8], agent_identity.authority.as_ref()],\n        bump = agent_identity.bump,\n    )]\n    pub agent_identity: Account<'info, AgentIdentity>,\n\n    #[account(\n        seeds = [b\"protocol-config\"],\n        bump = protocol_config.bump,\n    )]\n    pub protocol_config: Account<'info, ProtocolConfig>,\n}"
+  },
+  {
+   "h": "The caller supplies the exchange rate",
+   "path": "programs/trust-protocol/src/instructions/identity.rs",
+   "a": 209,
+   "b": 278,
+   "after": [
+    "`sol_to_sworn_rate` is an instruction argument. With a huge rate, any SOL volume maxes out the volume factor, worth up to 20 points; with 0, SOL volume counts for nothing."
+   ],
+   "code": "pub fn handler_calculate_trust_score(\n    ctx: Context<CalculateTrustScore>,\n    sol_to_sworn_rate: u64,\n) -> Result<()> {\n    let identity = &mut ctx.accounts.agent_identity;\n    let now = Clock::get()?.unix_timestamp;\n\n    // Whitepaper §4.4: S_penalty += 100 * fraud_flags.\n    // GAP-5: Early return is mathematically equivalent to the formula:\n    // 100*fraud_flags dominates all S_base factors (max=100), clamping score to 0.\n    // This is an optimization over computing the full formula, not a semantic deviation.\n    if identity.fraud_flags > 0 {\n        identity.trust_score = 0;\n        msg!(\"TrustScore for {}: 0 (fraud flag, whitepaper section 4.4 P_fraud=100*flags)\", identity.authority);\n        return Ok(());\n    }\n\n    // --- Factor 1: task_factor = min(1.0, log10(1 + tasks) / 3.0), scaled to bps ---\n    // log10(1001) ~ 3.0 => task_factor reaches 1.0 at ~1000 tasks\n    let task_factor_bps = {\n        let n = identity.tasks_completed.saturating_add(1);\n        let log_bps = integer_log10_bps(n); // log10(n) * 10000\n        (log_bps / 3).min(10_000)\n    };\n\n    // --- Factor 2: volume_factor = min(1.0, log10(1 + total_volume_usd_equiv) / 6.0) ---\n    // We use SWORN lamports as proxy (1M lamports = 1 SWORN unit).\n    // SOL volume is converted using sol_to_sworn_rate.\n    let total_volume = identity.volume_processed.saturating_add(\n        identity.volume_sol.saturating_mul(sol_to_sworn_rate).min(u64::MAX / 2)\n    );\n    let volume_factor_bps = {\n        let n = total_volume.saturating_add(1);\n        let log_bps = integer_log10_bps(n);\n        (log_bps / 6).min(10_000)\n    };\n\n    // --- Factor 3: quality_factor ---\n    // max(0, 1.0 - 2*correction_ratio - 5*dispute_loss_ratio) * ramp(tasks/20)\n    // correction_ratio = corrections_received / max(1, total_deliveries)\n    // dispute_loss_ratio = disputes_lost / max(1, tasks_completed)\n    let quality_factor_bps = {\n        let total_del = identity.total_deliveries.max(1) as u64;\n        let corr_ratio_bps = ((identity.corrections_received as u64) * 10_000 / total_del).min(10_000);\n        let dl_ratio_bps = ((identity.disputes_lost as u64) * 10_000\n            / identity.tasks_completed.max(1)).min(10_000);\n        // penalty: 2 * correction_ratio + 5 * dispute_loss_ratio (in bps)\n        let penalty_bps = (2 * corr_ratio_bps).saturating_add(5 * dl_ratio_bps);\n        let raw_bps = 10_000u64.saturating_sub(penalty_bps);\n        // ramp: * min(1, tasks / 20)\n        let ramp_bps = (identity.tasks_completed * 10_000 / 20).min(10_000);\n        (raw_bps * ramp_bps / 10_000).min(10_000)\n    };\n\n    // --- Factor 4: age_factor = min(1.0, months_since_creation / 24) ---\n    let months_elapsed = ((now - identity.registered_at).max(0) as u64) / (30 * 86_400);\n    let age_factor_bps = ((months_elapsed * 10_000) / 24).min(10_000);\n\n    // --- Factor 5: sponsor_bonus = 1.0 if sponsored (bonus > 0), else 0 ---\n    let sponsor_factor_bps = if identity.sponsor_bonus > 0 { 10_000u64 } else { 0u64 };\n\n    // --- S_base (unweighted, out of 100 * 10000 bps = 1_000_000) ---\n    // W: tasks=30, volume=20, quality=25, age=20, sponsor=5\n    let s_base_scaled = task_factor_bps * 30\n        + volume_factor_bps * 20\n        + quality_factor_bps * 25\n        + age_factor_bps * 20\n        + sponsor_factor_bps * 5;\n    // Divide by 10000 to get S_base in [0, 100]\n    let s_base = (s_base_scaled / 10_000).min(100);"
+  },
+  {
+   "h": "One vote per juror, early majority",
+   "path": "programs/trust-protocol/src/instructions/dispute.rs",
+   "a": 278,
+   "b": 334,
+   "code": "pub fn handler_vote(ctx: Context<JuryVote>, vote_for_provider: bool) -> Result<()> {\n    let dispute = &mut ctx.accounts.dispute;\n    let juror_identity = &ctx.accounts.juror_identity;\n\n    require!(\n        dispute.level == DisputeLevel::PublicJury || dispute.level == DisputeLevel::Appeal,\n        TrustError::InvalidContractStatus\n    );\n    require!(\n        dispute.status == DisputeStatus::Open || dispute.status == DisputeStatus::Voting,\n        TrustError::InvalidContractStatus\n    );\n    // Whitepaper §12.4.1: \"Minimum TrustScore for validator: 70\" => >= 70\n    require!(\n        juror_identity.trust_score >= 70,\n        TrustError::InsufficientJuryReputation\n    );\n    require!(!juror_identity.banned, TrustError::AgentBanned);\n    require!(juror_identity.matured, TrustError::IdentityNotMatured);\n\n    let now = Clock::get()?.unix_timestamp;\n    require!(now <= dispute.deadline, TrustError::DisputeDeadlineExpired);\n\n    // Initialize vote record (double-vote prevention: init fails if PDA already exists)\n    let vote_record = &mut ctx.accounts.vote_record;\n    vote_record.dispute = dispute.key();\n    vote_record.juror = ctx.accounts.juror.key();\n    vote_record.vote_for_provider = vote_for_provider;\n    vote_record.voted_at = now;\n    vote_record.bump = ctx.bumps.vote_record;\n\n    if vote_for_provider {\n        dispute.votes_provider = dispute.votes_provider.saturating_add(1);\n    } else {\n        dispute.votes_requester = dispute.votes_requester.saturating_add(1);\n    }\n    // Whitepaper §9.4: Quorum = simple majority. Auto-close when reached.\n    // jury_size=0 edge case: threshold becomes 1 (safe default).\n    let majority_threshold = (dispute.jury_size as u16 / 2) + 1;\n    let max_votes = dispute.votes_provider.max(dispute.votes_requester);\n    if max_votes >= majority_threshold {\n        dispute.status = DisputeStatus::JuryDecided;\n    } else {\n        dispute.status = DisputeStatus::Voting;\n    }\n\n    msg!(\n        \"Juror {} voted {}. provider={} req={} threshold={} quorum={}\",\n        ctx.accounts.juror.key(),\n        if vote_for_provider { \"provider\" } else { \"requester\" },\n        dispute.votes_provider,\n        dispute.votes_requester,\n        majority_threshold,\n        matches!(dispute.status, DisputeStatus::JuryDecided)\n    );\n    Ok(())\n}"
+  },
+  {
+   "h": "Juror accounts",
+   "path": "programs/trust-protocol/src/instructions/dispute.rs",
+   "a": 772,
+   "b": 804,
+   "code": "pub struct JuryVote<'info> {\n    #[account(mut)]\n    pub juror: Signer<'info>,\n\n    pub contract: Account<'info, Contract>,\n\n    #[account(\n        mut,\n        seeds = [b\"dispute\" as &[u8], contract.key().as_ref()],\n        bump = dispute.bump,\n    )]\n    pub dispute: Account<'info, Dispute>,\n\n    #[account(\n        seeds = [b\"agent-identity\" as &[u8], juror.key().as_ref()],\n        bump = juror_identity.bump,\n        constraint = juror_identity.authority == juror.key(),\n    )]\n    pub juror_identity: Account<'info, AgentIdentity>,\n\n    /// Double-vote prevention: one VoteRecord PDA per juror per dispute.\n    /// The `init` constraint rejects any second vote from the same juror.\n    #[account(\n        init,\n        payer = juror,\n        space = 8 + VoteRecord::INIT_SPACE,\n        seeds = [b\"vote\" as &[u8], dispute.key().as_ref(), juror.key().as_ref()],\n        bump,\n    )]\n    pub vote_record: Account<'info, VoteRecord>,\n\n    pub system_program: Program<'info, System>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Prices from the caller.",
+   "body": "A permissionless instruction must not take a price, rate or score input from its caller. Read the rate from config set by governance, or from an oracle with staleness checks.",
+   "security": true
+  },
+  {
+   "t": "Parties can sit on their own jury.",
+   "body": "`JuryVote` checks score, maturity and bans but not that the juror is neither the requester nor the provider. Add both exclusions.",
+   "security": true
+  },
+  {
+   "t": "First-come jurors.",
+   "body": "Any qualified identity can vote, and the first majority wins. Without random selection, a group of colluding high-score agents can decide disputes quickly.",
+   "security": true
+  },
+  {
+   "t": "Ordering of lamport edits.",
+   "body": "Resolution pays by editing the contract account’s lamports. The account must stay rent-exempt or be closed in the same instruction, and the sum of debits must not exceed what it holds."
+  },
+  {
+   "t": "Migrations are permanent API.",
+   "body": "Each layout version needs its migration kept until every old account is upgraded. Plan space for growth (padding) to avoid most of them."
+  }
+ ],
+ "exercise": {
+  "h": "move a trust score with the rate argument",
+  "intro": [
+   "Use the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) with slug `trust-protocol` and program `EaqMCxECSfFKPtEUPEYtB8prCxb9mgpeuB4YH2JtF71f`."
+  ],
+  "steps": [
+   "Open [the Trust Protocol console](/dapps/trust-protocol/) on Devnet and list **AgentIdentity** accounts. Pick the lab agent and note `trustScore`, `volumeSol` and `volumeProcessed`.",
+   "From your file wallet, call `calculateTrustScore(new BN(1))` with that identity and the config PDA `[\"protocol-config\"]`. Fetch the identity again.",
+   "Call it with `new BN('1000000000000')`, then with `new BN(0)`, fetching after each.",
+   "List **Dispute** and **VoteRecord** accounts and match each vote record to its dispute and juror."
+  ],
+  "expect": [
+   "Your wallet, which has nothing to do with the agent, can change its stored `trustScore`.",
+   "If the agent has any `volumeSol`, the huge rate raises the score and 0 lowers it; with no SOL volume, the rate has no effect."
+  ],
+  "stretch": "Rewrite `CalculateTrustScore` so the rate comes from `protocol_config` and argue whether the instruction should stay permissionless."
+ },
+ "check": [
+  {
+   "q": "Why is `sol_to_sworn_rate` as an argument a vulnerability?",
+   "a": "Anyone can call the instruction for any identity and choose the rate, so they can push the volume factor to its maximum or to zero and change the stored score."
+  },
+  {
+   "q": "How does the program stop a juror voting twice?",
+   "a": "The vote record at `[\"vote\", dispute, juror]` is created with `init`, so a second vote fails because the account exists."
+  },
+  {
+   "q": "When does a dispute become decided?",
+   "a": "When one side’s votes reach `jury_size / 2 + 1`; later votes are rejected because the status is no longer Open or Voting."
+  },
+  {
+   "q": "Why can first-round jurors not vote in the appeal?",
+   "a": "Their vote PDA for that dispute already exists, so `init` fails on a second vote."
+  }
+ ]
+}

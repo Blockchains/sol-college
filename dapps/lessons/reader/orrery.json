@@ -1,0 +1,92 @@
+{
+ "learn": [
+  "Open token payment channels with registered providers.",
+  "Redeem signed vouchers by checking an Ed25519 instruction’s contents.",
+  "Bound configuration values and gate init on the upgrade authority."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 6.16 (AgentsPay) for Ed25519 instruction introspection."
+ ],
+ "know": "A prepaid account with a service provider that issues receipts: you top up, the provider redeems signed vouchers you gave it, and you can close and get the remainder back after a grace period.",
+ "concepts": [
+  {
+   "h": "Config and providers",
+   "body": [
+    "`initialize`, signed by the upgrade authority, writes `[\"config\"]` with a settle mint and bounded parameters (close grace 10 minutes–7 days, unbond 1 hour–30 days, minimum deposit above zero). Providers register an http(s) endpoint of at most 120 printable ASCII characters and can post a bond."
+   ]
+  },
+  {
+   "h": "Channels and vouchers",
+   "body": [
+    "`open_channel` moves settle-mint tokens into the channel vault for `[\"channel\", payer, provider, id]`. `redeem` requires a matching Ed25519 instruction over the voucher message; `request_close` starts the grace period before `close_channel`."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Opening a channel",
+   "path": "program/programs/orrery/src/lib.rs",
+   "a": 238,
+   "b": 268,
+   "code": "    pub fn open_channel(ctx: Context<OpenChannel>, id: u64, deposit: u64, session_key: Pubkey) -> Result<()> {\n        require!(ctx.accounts.provider.active, OrreryError::ProviderInactive);\n        require!(deposit >= ctx.accounts.config.min_deposit && deposit > 0, OrreryError::DepositTooSmall);\n        require!(session_key != Pubkey::default(), OrreryError::BadVoucher);\n        let a = &ctx.accounts;\n        token_interface::transfer_checked(\n            CpiContext::new(\n                a.token_program.key(),\n                TransferChecked { from: a.payer_tokens.to_account_info(), mint: a.mint.to_account_info(), to: a.vault.to_account_info(), authority: a.payer.to_account_info() },\n            ),\n            deposit,\n            a.mint.decimals,\n        )?;\n        let now = Clock::get()?.unix_timestamp;\n        let ch = &mut ctx.accounts.channel;\n        ch.payer = ctx.accounts.payer.key();\n        ch.provider = ctx.accounts.provider.key();\n        ch.session_key = session_key;\n        ch.mint = ctx.accounts.mint.key();\n        ch.id = id;\n        ch.deposit = deposit;\n        ch.redeemed = 0;\n        ch.usage_hash = [0u8; 32];\n        ch.opened_at = now;\n        ch.closing_at = 0;\n        ch.bump = ctx.bumps.channel;\n        ctx.accounts.provider.channels += 1;\n        ctx.accounts.config.channels += 1;\n        emit!(ChannelOpened { channel: ch.key(), payer: ch.payer, provider: ch.provider, session_key, deposit });\n        Ok(())\n    }"
+  },
+  {
+   "h": "Redeeming",
+   "path": "program/programs/orrery/src/lib.rs",
+   "a": 290,
+   "b": 324,
+   "code": "    pub fn redeem(ctx: Context<Redeem>, cumulative: u64, usage_hash: [u8; 32]) -> Result<()> {\n        let (channel_key, session_key, deposit, redeemed, payer, provider, id, bump) = {\n            let ch = &ctx.accounts.channel;\n            (ch.key(), ch.session_key, ch.deposit, ch.redeemed, ch.payer, ch.provider, ch.id, ch.bump)\n        };\n        require!(cumulative > redeemed, OrreryError::NothingToRedeem);\n        let message = voucher::voucher_message(&channel_key, cumulative, &usage_hash);\n        voucher::require_voucher(&ctx.accounts.instructions, &session_key, &message)?;\n        let pay = cumulative.min(deposit).checked_sub(redeemed).ok_or(OrreryError::NothingToRedeem)?;\n        require!(pay > 0, OrreryError::NothingToRedeem);\n        let idb = id.to_le_bytes();\n        let seeds: &[&[u8]] = &[CHANNEL_SEED, payer.as_ref(), provider.as_ref(), &idb, &[bump]];\n        let a = &ctx.accounts;\n        token_interface::transfer_checked(\n            CpiContext::new_with_signer(\n                a.token_program.key(),\n                TransferChecked { from: a.vault.to_account_info(), mint: a.mint.to_account_info(), to: a.payout.to_account_info(), authority: a.channel.to_account_info() },\n                &[seeds],\n            ),\n            pay,\n            a.mint.decimals,\n        )?;\n        let now = Clock::get()?.unix_timestamp;\n        let ch = &mut ctx.accounts.channel;\n        ch.redeemed += pay;\n        ch.usage_hash = usage_hash;\n        let p = &mut ctx.accounts.provider;\n        p.settled = p.settled.checked_add(pay).ok_or(OrreryError::Overflow)?;\n        p.redeems += 1;\n        p.last_settled_at = now;\n        let c = &mut ctx.accounts.config;\n        c.settled = c.settled.checked_add(pay).ok_or(OrreryError::Overflow)?;\n        emit!(Redeemed { channel: channel_key, provider, payer, cumulative, paid: pay, redeemed: ch.redeemed, usage_hash });\n        Ok(())\n    }"
+  },
+  {
+   "h": "Checking the voucher",
+   "path": "program/programs/orrery/src/voucher.rs",
+   "a": 85,
+   "b": 95,
+   "code": "pub fn require_voucher(instructions: &AccountInfo, signer: &Pubkey, message: &[u8]) -> Result<()> {\n    require_keys_eq!(*instructions.key, INSTRUCTIONS_SYSVAR_ID, OrreryError::BadVoucher);\n    let data = instructions.try_borrow_data()?;\n    for index in 0..instruction_count(&data)? {\n        let (program, ix_data) = instruction_at(&data, index)?;\n        if program == ED25519_PROGRAM_ID.as_ref() && ed25519_instruction_matches(ix_data, signer, message) {\n            return Ok(());\n        }\n    }\n    err!(OrreryError::BadVoucher)\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Match the whole voucher.",
+   "body": "The program must check the Ed25519 instruction’s signer, message and program id, not just that one exists.",
+   "security": true
+  },
+  {
+   "t": "Grace period.",
+   "body": "The grace period protects the provider from a payer closing right before a redemption."
+  },
+  {
+   "t": "Endpoint validation.",
+   "body": "Restricting endpoints to printable http(s) URLs prevents injected text in clients.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "register and open a channel",
+  "steps": [
+   "Open [the Orrery app](/dapps/orrery/) on Devnet and `register_provider` with an `https://` endpoint.",
+   "Try registering with a 200-character endpoint.",
+   "Open a channel to a lab provider with the settle mint."
+  ],
+  "expect": [
+   "The long endpoint is rejected.",
+   "The channel vault holds your deposit."
+  ],
+  "stretch": "Write out the voucher message from `voucher_message`."
+ },
+ "check": [
+  {
+   "q": "Who can initialise the config?",
+   "a": "The upgrade authority."
+  },
+  {
+   "q": "What must accompany `redeem`?",
+   "a": "An Ed25519 instruction over the voucher."
+  },
+  {
+   "q": "What are the channel seeds?",
+   "a": "`[\"channel\", payer, provider, id]`."
+  }
+ ]
+}

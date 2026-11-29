@@ -1,0 +1,93 @@
+{
+ "learn": [
+  "Build a token-weighted price oracle: holders lock weight tokens and submit prices.",
+  "Keep a time-decayed weighted average on chain.",
+  "Let holders blacklist a bad submitter once votes reach a quorum."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 7.12 (Sibyl) for another oracle design."
+ ],
+ "know": "Think of a panel of judges whose votes count in proportion to how much they have at stake, where recent scores count more than old ones, and where the panel can expel a judge who keeps cheating. OrbOracle makes that panel for prices.",
+ "concepts": [
+  {
+   "h": "Weight from locked tokens",
+   "body": [
+    "Anyone can create an oracle tied to a weight token. Holders lock tokens in the oracle’s vault for at least the deposit lock period; their locked balance is their weight when they submit prices."
+   ]
+  },
+  {
+   "h": "Decay, rewards and blacklisting",
+   "body": [
+    "Each submission moves a weighted average whose older contributions decay with a configured half-life. Rewards are paid from SOL funded into the oracle account. Holders can vote to blacklist a submitter, which takes effect once votes reach the quorum."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Submitting a value",
+   "path": "anchor/programs/oracle/src/lib.rs",
+   "a": 212,
+   "b": 281,
+   "code": "    pub fn submit_value(ctx: Context<SubmitValue>, new_value: i128) -> Result<()> {\n        let state = &mut ctx.accounts.oracle_state;\n        let user_state = &mut ctx.accounts.user_state;\n        let now = Clock::get()?.unix_timestamp;\n\n        require!(\n            !state.is_blacklisted(&ctx.accounts.user.key()),\n            OracleError::AccountBlacklisted\n        );\n\n        unlock_tokens_if_possible(state, user_state, now);\n        require!(\n            user_state.unlocked_tokens > 0,\n            OracleError::NoUnlockedTokens\n        );\n\n        let weight = u128::from(user_state.unlocked_tokens);\n        let elapsed_global = time_difference(now, state.last_submission_time);\n        let decayed_q =\n            decay::apply_decay(state.aggregated_weight, elapsed_global, state.half_life_seconds)?;\n\n        let time_since_user = time_difference(now, user_state.last_submission_time);\n        let old_weight = u128::from(user_state.weight);\n        let user_weight_decayed =\n            decay::apply_decay(old_weight, time_since_user, state.half_life_seconds)?;\n\n        let decayed_q_i128 = to_i128(decayed_q)?;\n        let user_weight_decayed_i128 = to_i128(user_weight_decayed)?;\n        let weight_i128 = to_i128(weight)?;\n\n        let mut numerator = state\n            .aggregated_value\n            .checked_mul(decayed_q_i128)\n            .ok_or(OracleError::MathOverflow)?;\n\n        if user_weight_decayed > 0 {\n            numerator = numerator\n                .checked_sub(\n                    user_state\n                        .last_submitted_price\n                        .checked_mul(user_weight_decayed_i128)\n                        .ok_or(OracleError::MathOverflow)?,\n                )\n                .ok_or(OracleError::MathUnderflow)?;\n        }\n\n        let new_q = decayed_q\n            .checked_sub(user_weight_decayed)\n            .ok_or(OracleError::MathUnderflow)?\n            .checked_add(weight)\n            .ok_or(OracleError::MathOverflow)?;\n        require!(new_q > 0, OracleError::ZeroWeightAfterUpdate);\n\n        numerator = numerator\n            .checked_add(\n                new_value\n                    .checked_mul(weight_i128)\n                    .ok_or(OracleError::MathOverflow)?,\n            )\n            .ok_or(OracleError::MathOverflow)?;\n\n        let new_p = numerator\n            .checked_div(to_i128(new_q)?)\n            .ok_or(OracleError::MathUnderflow)?;\n\n        let balance = state.to_account_info().lamports();\n        let reward_pool = (u128::from(balance)\n            .checked_mul(u128::from(state.reward_bps))\n            .ok_or(OracleError::MathOverflow)?)\n            / u128::from(DENOMINATOR);"
+  },
+  {
+   "h": "Locking weight",
+   "path": "anchor/programs/oracle/src/lib.rs",
+   "a": 95,
+   "b": 145,
+   "code": "    pub fn deposit_tokens(ctx: Context<DepositTokens>, amount: u64) -> Result<()> {\n        require!(amount > 0, OracleError::AmountMustBePositive);\n\n        let now = Clock::get()?.unix_timestamp;\n        let state = &mut ctx.accounts.oracle_state;\n        let user_state = &mut ctx.accounts.user_state;\n\n        let (expected_user, user_bump) = Pubkey::find_program_address(\n            &[\n                b\"user\",\n                state.key().as_ref(),\n                ctx.accounts.user.key().as_ref(),\n            ],\n            ctx.program_id,\n        );\n        require_keys_eq!(expected_user, user_state.key(), OracleError::InvalidPda);\n        user_state.ensure_initialized(state.key(), ctx.accounts.user.key(), user_bump)?;\n\n        unlock_tokens_if_possible(state, user_state, now);\n\n        let transfer_accounts = token::Transfer {\n            from: ctx.accounts.user_token_account.to_account_info(),\n            to: ctx.accounts.oracle_vault.to_account_info(),\n            authority: ctx.accounts.user.to_account_info(),\n        };\n        token::transfer(\n            CpiContext::new(ctx.accounts.token_program.to_account_info(), transfer_accounts),\n            amount,\n        )?;\n\n        user_state.locked_tokens = user_state\n            .locked_tokens\n            .checked_add(amount)\n            .ok_or(OracleError::MathOverflow)?;\n\n        state.total_deposited_tokens = state\n            .total_deposited_tokens\n            .checked_add(amount)\n            .ok_or(OracleError::MathOverflow)?;\n\n        user_state.deposit_timestamp = now;\n        user_state.last_operation_timestamp = now;\n        state.last_timestamp = now;\n\n        emit!(TokenDeposited {\n            user: ctx.accounts.user.key(),\n            amount,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Half-life decay",
+   "path": "anchor/programs/oracle/src/lib.rs",
+   "a": 596,
+   "b": 610,
+   "code": "    pub fn apply_decay(value: u128, elapsed: u64, half_life_seconds: u64) -> Result<u128> {\n        if value == 0 {\n            return Ok(0);\n        }\n        if half_life_seconds == 0 || elapsed == 0 {\n            return Ok(value);\n        }\n        let factor = decay_factor(elapsed, half_life_seconds);\n        let decayed = value\n            .checked_mul(factor)\n            .ok_or(OracleError::MathOverflow)?\n            .checked_div(WAD)\n            .ok_or(OracleError::MathUnderflow)?;\n        Ok(decayed)\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Whales set the price.",
+   "body": "With token weighting, one large holder can dominate the average. Cap per-submitter weight or use a median.",
+   "security": true
+  },
+  {
+   "t": "Blacklists can be weaponised.",
+   "body": "A coalition reaching quorum can expel honest submitters; quorum and vote weight need the same scrutiny as prices.",
+   "security": true
+  },
+  {
+   "t": "Rewards run out.",
+   "body": "Rewards come from SOL someone funded; when it is exhausted, honest participation has no incentive."
+  }
+ ],
+ "exercise": {
+  "h": "create an oracle and submit",
+  "steps": [
+   "Open [the OrbOracle app](/dapps/orboracle-solana/) on Devnet. Create an oracle with a devnet token you minted.",
+   "Lock some of the token and submit a price.",
+   "Submit a very different price from a second wallet with a smaller lock.",
+   "Try to withdraw your locked tokens before the lock period ends."
+  ],
+  "expect": [
+   "The average moves less for the smaller lock, in proportion to its weight.",
+   "The early withdrawal is refused."
+  ],
+  "stretch": "Estimate how much weight a single wallet needs to move the average by 10%."
+ },
+ "check": [
+  {
+   "q": "What gives a submitter weight?",
+   "a": "The amount of the weight token they have locked in the oracle’s vault."
+  },
+  {
+   "q": "Why decay old submissions?",
+   "a": "So the average follows recent prices instead of being anchored to stale ones."
+  },
+  {
+   "q": "When does a blacklist take effect?",
+   "a": "When votes against the submitter reach the oracle’s quorum."
+  }
+ ]
+}

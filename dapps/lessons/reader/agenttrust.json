@@ -1,0 +1,90 @@
+{
+ "learn": [
+  "Issue a revocable credential as a PDA keyed by agent and credential type.",
+  "Use an instruction that succeeds or fails as an on-chain check other programs and clients can call.",
+  "Respect the 32-byte seed limit for string seeds."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions)."
+ ],
+ "know": "A credential is like a professional licence registry: the licensing body issues a licence of a given type to a person, anyone can look it up, and the body can revoke it. AgentTrust does this with one account per (agent, credential type).",
+ "concepts": [
+  {
+   "h": "Credential PDA",
+   "body": [
+    "`issue_credential` creates `[\"credential\", agent, credential_type]`, signed by the issuer. Because the type string is a seed, it must be at most 32 bytes."
+   ]
+  },
+  {
+   "h": "Check by calling",
+   "body": [
+    "`get_credential` succeeds while the credential is unrevoked and fails afterwards, so a client or a program (via CPI or simulation) can treat “the call succeeds” as “the credential is valid”. `revoke_credential` can be called once; a second revoke fails with `AlreadyRevoked`."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Issuing",
+   "path": "agenttrust/programs/agenttrust/src/instructions/issue_credential.rs",
+   "a": 27,
+   "b": 45,
+   "code": "pub fn handle_issue_credential(\n    ctx: Context<IssueCredential>,\n    credential_type: String,\n) -> Result<()> {\n    require!(\n        credential_type.len() <= MAX_CREDENTIAL_TYPE_LEN,\n        AgentTrustError::CredentialTypeTooLong\n    );\n\n    let credential = &mut ctx.accounts.credential;\n    credential.agent = ctx.accounts.agent.key();\n    credential.issuer = ctx.accounts.issuer.key();\n    credential.credential_type = credential_type;\n    credential.issued_at = Clock::get()?.unix_timestamp;\n    credential.revoked = false;\n    credential.bump = ctx.bumps.credential;\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Revoking",
+   "path": "agenttrust/programs/agenttrust/src/instructions/revoke_credential.rs",
+   "a": 16,
+   "b": 24,
+   "code": "pub fn handle_revoke_credential(ctx: Context<RevokeCredential>) -> Result<()> {\n    let credential = &mut ctx.accounts.credential;\n\n    require!(!credential.revoked, AgentTrustError::AlreadyRevoked);\n\n    credential.revoked = true;\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Checking",
+   "path": "agenttrust/programs/agenttrust/src/instructions/get_credential.rs",
+   "a": 10,
+   "b": 22,
+   "code": "pub fn handle_get_credential(ctx: Context<GetCredential>) -> Result<()> {\n    let credential = &ctx.accounts.credential;\n\n    require!(!credential.revoked, AgentTrustError::AlreadyRevoked);\n\n    msg!(\"Agent: {}\", credential.agent);\n    msg!(\"Issuer: {}\", credential.issuer);\n    msg!(\"Credential type: {}\", credential.credential_type);\n    msg!(\"Issued at: {}\", credential.issued_at);\n    msg!(\"Valid: true\");\n\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Who may issue?",
+   "body": "If any signer can issue, the credential proves only that someone paid for an account. Verifiers must also check the `issuer` field against a key they trust.",
+   "security": true
+  },
+  {
+   "t": "One credential per type.",
+   "body": "The PDA means an agent can hold only one credential of a type from this program; re-issuing after revocation needs a close or a new seed."
+  },
+  {
+   "t": "Seeds over 32 bytes.",
+   "body": "Long type names make derivation fail; validate length in the client."
+  }
+ ],
+ "exercise": {
+  "h": "issue, check and revoke",
+  "steps": [
+   "Open [the AgentTrust console](/dapps/agenttrust/) on Devnet. Run `issue_credential` for an agent address you choose and type `kyc`.",
+   "Run `get_credential` for it.",
+   "Run `revoke_credential`, then `get_credential` and `revoke_credential` again."
+  ],
+  "expect": [
+   "`get_credential` succeeds before revocation.",
+   "After revocation both `get_credential` and the second revoke fail with `AlreadyRevoked`."
+  ],
+  "stretch": "Try a 40-character credential type and note where it fails."
+ },
+ "check": [
+  {
+   "q": "What are the credential’s seeds?",
+   "a": "`[\"credential\", agent, credential_type]`."
+  },
+  {
+   "q": "How does a verifier use `get_credential`?",
+   "a": "It calls or simulates it: success means the credential exists and is unrevoked."
+  },
+  {
+   "q": "Why is the type limited to 32 bytes?",
+   "a": "It is used as a PDA seed, and seeds are at most 32 bytes."
+  }
+ ]
+}

@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Enforce a swap’s minimum output on chain by comparing token balances after execution.",
+  "Pin a staging account delegated to a commitment PDA.",
+  "Separate escrow, swap execution and proof steps."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "A limit order with proof of execution: a trader commits input tokens and a minimum output, an executor performs the trade, and payment is only accepted if the account balance actually shows at least that output.",
+ "concepts": [
+  {
+   "h": "Commitments",
+   "body": [
+    "`create_commitment` locks input tokens in an ATA owned by `[\"commitment\", task_id]`, records `min_output_amount` and pins a staging account. `withdraw_for_swap` moves the escrow to that staging account, which must be delegated to the commitment."
+   ]
+  },
+  {
+   "h": "Proof by balance",
+   "body": [
+    "`mock_swap_execute` swaps 1:1 into the commitment’s output ATA. `submit_proof` reads that ATA’s balance and compares it with `min_output_amount`, so success depends on on-chain state, not on a claim."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Committing",
+   "path": "programs/trustrail-pipelines/src/lib.rs",
+   "a": 16,
+   "b": 27,
+   "code": "    pub fn create_commitment(\n        ctx: Context<CreateCommitment>,\n        task_id: [u8; 32],\n        executor_agent: Pubkey,\n        input_amount: u64,\n        min_output_amount: u64,\n        deadline_slot: u64,\n        expected_staging_ata: Pubkey,\n    ) -> Result<()> {\n        instructions::create_commitment::handler(\n            ctx, task_id, executor_agent, input_amount, min_output_amount, deadline_slot, expected_staging_ata)\n    }"
+  },
+  {
+   "h": "Submitting proof",
+   "path": "programs/trustrail-pipelines/src/lib.rs",
+   "a": 29,
+   "b": 36,
+   "code": "    pub fn submit_proof(\n        ctx: Context<SubmitProof>,\n        proof_tx: [u8; 64],\n        proof_slot: u64,\n        claimed_actual_output: u64,\n    ) -> Result<()> {\n        instructions::submit_proof::handler(ctx, proof_tx, proof_slot, claimed_actual_output)\n    }"
+  },
+  {
+   "h": "The mock swap",
+   "path": "programs/mock-swap/src/lib.rs",
+   "a": 42,
+   "b": 95,
+   "code": "    pub fn mock_swap_execute(ctx: Context<MockSwapExecute>, amount_in: u64) -> Result<()> {\n        require!(amount_in > 0, MockSwapError::ZeroAmount);\n\n        require!(\n            ctx.accounts.swap_staging_ata.amount >= amount_in,\n            MockSwapError::InsufficientStagingBalance\n        );\n\n        let amount_out = amount_in\n            .checked_mul(RATE_NUMERATOR)\n            .and_then(|v| v.checked_div(RATE_DENOMINATOR))\n            .ok_or(MockSwapError::RateMathOverflow)?;\n\n        require!(\n            ctx.accounts.mock_pool_output_vault.amount >= amount_out,\n            MockSwapError::PoolInsufficientLiquidity // fail closed — no minting to cover\n        );\n\n        // 1. Debit: swap_staging_ata -> mock_pool_input_vault\n        let cpi_accounts_in = Transfer {\n            from: ctx.accounts.swap_staging_ata.to_account_info(),\n            to: ctx.accounts.mock_pool_input_vault.to_account_info(),\n            authority: ctx.accounts.staging_authority.to_account_info(),\n        };\n        let cpi_ctx_in = CpiContext::new(ctx.accounts.token_program.key(), cpi_accounts_in);\n        token::transfer(cpi_ctx_in, amount_in)?;\n\n        // 2. Credit: mock_pool_output_vault -> output_ata\n        // Pool vault authority is this program's PDA, so it signs itself.\n        let bump = ctx.bumps.pool_authority;\n        let seeds: &[&[u8]] = &[b\"pool_authority\", &[bump]];\n        let signer_seeds: &[&[&[u8]]] = &[seeds];\n\n        let cpi_accounts_out = Transfer {\n            from: ctx.accounts.mock_pool_output_vault.to_account_info(),\n            to: ctx.accounts.output_ata.to_account_info(),\n            authority: ctx.accounts.pool_authority.to_account_info(),\n        };\n        let cpi_ctx_out = CpiContext::new_with_signer(\n            ctx.accounts.token_program.key(),\n            cpi_accounts_out,\n            signer_seeds,\n        );\n        token::transfer(cpi_ctx_out, amount_out)?;\n\n        msg!(\n            \"mock_swap: {} in -> {} out (rate {}/{})\",\n            amount_in,\n            amount_out,\n            RATE_NUMERATOR,\n            RATE_DENOMINATOR\n        );\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Balances can be topped up.",
+   "body": "Comparing a balance proves the account holds enough, not that the swap produced it; someone could transfer tokens in. Measure the change across the swap within one transaction.",
+   "security": true
+  },
+  {
+   "t": "Delegation scope.",
+   "body": "A staging account delegated to the commitment lets it move tokens; revoke delegation afterwards.",
+   "security": true
+  },
+  {
+   "t": "The swap is mocked.",
+   "body": "The 1:1 swap stands in for a DEX CPI."
+  }
+ ],
+ "exercise": {
+  "h": "commit and prove",
+  "steps": [
+   "Open [the TrustRail console](/dapps/trustrail-pipelines/) on Devnet with your own two devnet mints.",
+   "Run `create_commitment` with a minimum output, then `withdraw_for_swap`, `mock_swap_execute` and `submit_proof`.",
+   "Repeat with a minimum output larger than the input."
+  ],
+  "expect": [
+   "The first proof passes; the second fails because the 1:1 swap cannot reach the minimum."
+  ],
+  "stretch": "Explain how a direct token transfer into the output ATA could fake the second proof."
+ },
+ "check": [
+  {
+   "q": "What does `submit_proof` compare?",
+   "a": "The output ATA’s balance with `min_output_amount`."
+  },
+  {
+   "q": "Who owns the input escrow?",
+   "a": "The commitment PDA `[\"commitment\", task_id]`."
+  },
+  {
+   "q": "Why is a balance check weaker than a before/after check?",
+   "a": "Tokens could be added to the account by other means."
+  }
+ ]
+}

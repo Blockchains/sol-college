@@ -1,0 +1,128 @@
+{
+ "learn": [
+  "Give each wallet one record at `[\"user\", authority]` and update it only with that wallet’s signature.",
+  "Store text in a fixed `[u8; 64]` field and convert it to and from UTF-8 in the client.",
+  "Recognise redundant checks and the cost of re-deriving bumps on every call.",
+  "Keep the client’s IDL in line with the program’s real types."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.7 (protecting state transitions).",
+  "A Devnet wallet with about 0.01 SOL."
+ ],
+ "know": "This is a user-profile table with one fixed-width `CHAR(64)` column: each user may write only their own row, and the application pads and trims the text. The difference is that the row’s key is derived from the user’s public key, so no lookup is needed.",
+ "concepts": [
+  {
+   "h": "One PDA per wallet",
+   "body": [
+    "`init_user` creates `UserData` at `[\"user\", authority]`, paid by the signer, and records `owner`. `set_name` and `clear_name` re-derive the same address from the signer, so a wallet can only ever reach its own record: passing someone else’s account fails the seeds check (`ConstraintSeeds`, 2006)."
+   ]
+  },
+  {
+   "h": "Fixed-size bytes instead of `String`",
+   "body": [
+    "A Borsh `String` is a 4-byte length plus bytes, so its account size must allow for the maximum. A `[u8; 64]` is always 64 bytes with no prefix, which makes the account exactly 8 + 32 + 64 = 104 bytes. The program never checks the bytes are valid UTF-8; the client encodes with `TextEncoder`, pads with zeros and trims trailing zeros when decoding."
+   ]
+  },
+  {
+   "h": "Bumps found on every call",
+   "body": [
+    "`UpdateName` uses `bump` without a stored value, so Anchor calls `find_program_address` each time, trying bumps from 255 down. That costs extra compute (about 1,500 units per attempt). Storing the bump at init and using `bump = user_data.bump` avoids it."
+   ]
+  }
+ ],
+ "walk_intro": "The program is `programs/namegen/src/lib.rs`; the client helpers are in `web/src/`.",
+ "walk": [
+  {
+   "h": "Instructions",
+   "path": "programs/namegen/src/lib.rs",
+   "a": 12,
+   "b": 31,
+   "after": [
+    "`require_keys_eq!(data.owner, authority)` can never fail: the account was derived from `authority` and `owner` was set to `authority` at init. It is harmless defence in depth, not the check that protects the record."
+   ],
+   "code": "    pub fn init_user(ctx: Context<InitUser>) -> Result<()> {\n        let data = &mut ctx.accounts.user_data;\n        data.owner = ctx.accounts.authority.key();\n        data.name = [0u8; 64];\n        Ok(())\n    }\n\n    pub fn set_name(ctx: Context<UpdateName>, name: [u8; 64]) -> Result<()> { // <— literal\n        let data = &mut ctx.accounts.user_data;\n        require_keys_eq!(data.owner, ctx.accounts.authority.key(), CustomError::NotOwner);\n        data.name = name;\n        Ok(())\n    }\n\n    pub fn clear_name(ctx: Context<UpdateName>) -> Result<()> {\n        let data = &mut ctx.accounts.user_data;\n        require_keys_eq!(data.owner, ctx.accounts.authority.key(), CustomError::NotOwner);\n        data.name = [0u8; 64]; // <— literal\n        Ok(())\n    }"
+  },
+  {
+   "h": "Accounts and size",
+   "path": "programs/namegen/src/lib.rs",
+   "a": 34,
+   "b": 69,
+   "code": "#[derive(Accounts)]\npub struct InitUser<'info> {\n    #[account(\n        init,\n        payer = authority,\n        space = 8 + UserData::SIZE,\n        seeds = [b\"user\", authority.key().as_ref()],\n        bump\n    )]\n    pub user_data: Account<'info, UserData>,\n\n    #[account(mut)]\n    pub authority: Signer<'info>,\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\npub struct UpdateName<'info> {\n    #[account(\n        mut,\n        seeds = [b\"user\", authority.key().as_ref()],\n        bump\n    )]\n    pub user_data: Account<'info, UserData>,\n    pub authority: Signer<'info>,\n}\n\n#[account]\npub struct UserData {\n    pub owner: Pubkey,        // 32\n    pub name: [u8; 64],\n}\n\nimpl UserData {\n    pub const SIZE: usize = 32 + 64;\n}"
+  },
+  {
+   "h": "Encoding the name",
+   "path": "web/src/anchorClient.ts",
+   "a": 55,
+   "b": 70,
+   "code": "// string -> [u8;64]\nexport function toFixedU8_64(input: string): number[] {\n  const enc = new TextEncoder();\n  const bytes = enc.encode(input ?? \"\");\n  const out = new Uint8Array(64);\n  out.set(bytes.subarray(0, 64));\n  return Array.from(out);\n}\n\n// [u8;64] -> string\nexport function u8ToStringTrim(buf: number[] | Uint8Array): string {\n  const u8 = buf instanceof Uint8Array ? buf : Uint8Array.from(buf);\n  let end = u8.length;\n  while (end > 0 && u8[end - 1] === 0) end--;\n  return new TextDecoder().decode(u8.subarray(0, end));\n}"
+  },
+  {
+   "h": "Patching the IDL in the browser",
+   "path": "web/src/components/NameGen.tsx",
+   "a": 15,
+   "b": 30,
+   "after": [
+    "The app rewrites a `name: string` field in the IDL to `[u8; 64]` before building the coder. This papers over an IDL that does not match the deployed program; regenerating the IDL from the program is the real fix."
+   ],
+   "code": "  const forceArrayField = (node: any) => {\n    if (!node || node.kind !== \"struct\" || !Array.isArray(node.fields)) return;\n    node.fields = node.fields.map((f: any) => {\n      if (f?.name === \"name\") {\n\n        if (\n          !f.type ||\n          (typeof f.type === \"string\" && f.type.toLowerCase() === \"string\") ||\n          (typeof f.type === \"object\" && !(\"array\" in f.type))\n        ) {\n          f.type = { array: [\"u8\", 64] };\n        }\n      }\n      return f;\n    });\n  };"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Truncation can split a character.",
+   "body": "`bytes.subarray(0, 64)` may cut a multi-byte UTF-8 character in half, and `TextDecoder` then shows a replacement character. Truncate on character boundaries before encoding."
+  },
+  {
+   "t": "Trailing zeros are ambiguous.",
+   "body": "The decoder trims every trailing zero byte, so a name that genuinely ends in `\\0` cannot be stored. Store an explicit length byte if that matters."
+  },
+  {
+   "t": "IDL drift.",
+   "body": "If the client’s IDL says `string` while the program expects 64 raw bytes, encoding produces the wrong instruction data and the program either rejects it or stores garbage. Generate the IDL from the deployed build.",
+   "security": true
+  },
+  {
+   "t": "Unvalidated text.",
+   "body": "Any 64 bytes are accepted, including invisible or right-to-left control characters. Clients displaying names should sanitise them.",
+   "security": true
+  },
+  {
+   "t": "No close instruction.",
+   "body": "There is no way to close `UserData`, so its rent (about 0.0016 SOL) is locked for good."
+  }
+ ],
+ "exercise": {
+  "h": "set, read and clear your name",
+  "steps": [
+   "Open [the NameGen app](/dapps/c4-comets-todor-edward-andrei/) on Devnet, connect a wallet and initialise your account.",
+   "Generate and save a name. In the explorer, open your `UserData` account and look at its data: 8 discriminator bytes, 32 bytes of your public key, then the name bytes followed by zeros.",
+   "Derive the address yourself with `PublicKey.findProgramAddressSync([Buffer.from('user'), wallet.toBuffer()], programId)` and compare.",
+   "Clear the name and read the account again.",
+   "Try to initialise a second time."
+  ],
+  "expect": [
+   "The account is 104 bytes and holds 1,614,720 lamports, the rent-exempt minimum for that size.",
+   "After `clear_name`, the 64 name bytes are all zero.",
+   "A second `init_user` fails because the account already exists."
+  ],
+  "stretch": "Encode a name of 30 emoji (4 bytes each) with `toFixedU8_64` and decode it again. How many emoji survive, and what does the last one look like?"
+ },
+ "check": [
+  {
+   "q": "Why can a wallet only change its own name?",
+   "a": "`UpdateName` derives `user_data` from `[\"user\", authority]` with the signer’s key, so any other account fails the seeds constraint."
+  },
+  {
+   "q": "Why is the account exactly 104 bytes?",
+   "a": "8-byte discriminator + 32-byte owner + 64-byte fixed array; a fixed array has no length prefix."
+  },
+  {
+   "q": "What does `bump` without a value cost on each `set_name`?",
+   "a": "Anchor runs `find_program_address` to find the canonical bump, which costs extra compute every call; storing the bump avoids it."
+  },
+  {
+   "q": "Is the `require_keys_eq!` owner check needed?",
+   "a": "No: given the seeds constraint and how `owner` is set, it cannot fail. It adds defence in depth but no protection."
+  }
+ ]
+}

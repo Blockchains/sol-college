@@ -1,0 +1,122 @@
+{
+ "learn": [
+  "Key names of any length by `sha256(name)` so they fit a 32-byte PDA seed, and verify the hash on chain.",
+  "Validate names to a strict character set before hashing.",
+  "Let expired names be reclaimed with `init_if_needed` plus an explicit expiry and grace check.",
+  "Build a fixed-price name marketplace and see why buyers need a maximum-price argument."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 6.17 (SolClaw) for names used directly as seeds."
+ ],
+ "know": "This is a domain registrar: names are first come, first served, short names cost more, registrations expire and can be renewed, a grace period protects owners who forget, and names can be resold on a marketplace. NAIM runs all of that on chain for `.agent` names.",
+ "concepts": [
+  {
+   "h": "Hashed names as seeds",
+   "body": [
+    "A seed is at most 32 bytes, but names may be up to 63 characters. The client sends both `name` and `name_hash`; the program checks `sha256(name) == name_hash` and derives the record at `[\"naim\", name_hash, \".agent\"]`. `validate_name` allows only lowercase ASCII letters, digits, `-` and `.`, with no leading, trailing or double dots and no leading or trailing hyphen, so look-alike Unicode names cannot exist."
+   ]
+  },
+  {
+   "h": "Fees, discounts and expiry",
+   "body": [
+    "The fee in NAIM tokens depends on length (1–4, 5–9, 10+ characters) and is discounted if the payer passes their own stake account; the optional account is ignored unless its `owner` is the payer. Names of four characters or fewer are permanent; others expire after the configured registration period. `register_name` uses `init_if_needed` and, if the record already has an owner, only proceeds once `expiry + grace_period` has passed."
+   ]
+  },
+  {
+   "h": "Listings",
+   "body": [
+    "`list_name` creates one listing per name at `[\"listing\", name_hash]`. `buy_with_sol` requires the name’s current owner to still be the seller, forbids self-purchase, pays seller and treasury, transfers ownership and closes the listing to the seller."
+   ]
+  }
+ ],
+ "walk_intro": "Everything is in `programs/naim/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Registering or reclaiming a name",
+   "path": "programs/naim/src/lib.rs",
+   "a": 122,
+   "b": 190,
+   "code": "    pub fn register_name(\n        ctx: Context<RegisterName>,\n        name: String,\n        name_hash: [u8; 32],\n        metadata_uri: String,\n    ) -> Result<()> {\n        let len = validate_name(&name)?;\n        require!(\n            sha256(name.as_bytes()).to_bytes() == name_hash,\n            NaimError::InvalidName\n        );\n        require!(\n            metadata_uri.len() <= MAX_METADATA_URI_LEN,\n            NaimError::MetadataUriTooLong\n        );\n\n        let staked = ctx\n            .accounts\n            .stake_account\n            .as_ref()\n            .filter(|s| s.owner == ctx.accounts.payer.key())\n            .map(|s| s.amount)\n            .unwrap_or(0);\n        let fee = apply_discount(fee_for(&ctx.accounts.token_config, len), staked);\n\n        let now = Clock::get()?.unix_timestamp;\n        // reclaim: a name whose account still exists can be taken over only once\n        // its expiry + grace has fully passed (permanent names, expiry 0, never).\n        if ctx.accounts.name_record.owner != Pubkey::default() {\n            let rec = &ctx.accounts.name_record;\n            require!(\n                rec.expiry_timestamp != 0\n                    && now >= rec.expiry_timestamp + ctx.accounts.config.grace_period,\n                NaimError::NameAlreadyRegistered\n            );\n        }\n\n        collect_fee(\n            &ctx.accounts.token_program,\n            &ctx.accounts.naim_mint,\n            &ctx.accounts.payer,\n            &ctx.accounts.payer_naim_ata,\n            &ctx.accounts.treasury_naim_ata,\n            &ctx.accounts.stakers_vault_ata,\n            &mut ctx.accounts.token_config,\n            fee,\n        )?;\n\n        let registration_period = ctx.accounts.config.registration_period;\n        let rec = &mut ctx.accounts.name_record;\n        rec.owner = ctx.accounts.payer.key();\n        rec.resolver = ctx.accounts.payer.key();\n        rec.metadata_uri = metadata_uri;\n        rec.expiry_timestamp = if is_permanent(len) {\n            0\n        } else {\n            now + registration_period\n        };\n        rec.verified = false;\n        rec.linked_wallets = Vec::new();\n        rec.bump = ctx.bumps.name_record;\n\n        let rep = &mut ctx.accounts.reputation_record;\n        rep.name_hash = name_hash;\n        rep.created_at = now;\n        rep.renew_count = 0;\n        rep.bump = ctx.bumps.reputation_record;\n        Ok(())\n    }"
+  },
+  {
+   "h": "Validating characters",
+   "path": "programs/naim/src/lib.rs",
+   "a": 828,
+   "b": 849,
+   "code": "fn validate_name(name: &str) -> Result<usize> {\n    let len = name.chars().count();\n    require!(len >= 1 && len <= MAX_NAME_LEN, NaimError::InvalidName);\n    for ch in name.chars() {\n        let ok = ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '.';\n        require!(ok, NaimError::InvalidName);\n    }\n    // no leading/trailing/double dots, no leading/trailing hyphen\n    require!(\n        !name.starts_with('.')\n            && !name.ends_with('.')\n            && !name.contains(\"..\")\n            && !name.starts_with('-')\n            && !name.ends_with('-'),\n        NaimError::InvalidName\n    );\n    Ok(len)\n}\n\nfn is_permanent(char_len: usize) -> bool {\n    char_len <= 4\n}"
+  },
+  {
+   "h": "Buying a listed name",
+   "path": "programs/naim/src/lib.rs",
+   "a": 597,
+   "b": 645,
+   "code": "    pub fn buy_with_sol(ctx: Context<BuyWithSol>, _name_hash: [u8; 32]) -> Result<()> {\n        require!(\n            ctx.accounts.name_record.owner == ctx.accounts.listing.seller,\n            NaimError::SellerNotOwner\n        );\n        require!(\n            ctx.accounts.buyer.key() != ctx.accounts.listing.seller,\n            NaimError::SelfPurchase\n        );\n        require!(\n            ctx.accounts.listing.currency == CURRENCY_SOL,\n            NaimError::CurrencyMismatch\n        );\n\n        let price = ctx.accounts.listing.price;\n        let fee = (price as u128 * ctx.accounts.market_config.fee_stable_bps as u128\n            / BPS_DENOM as u128) as u64;\n        let to_seller = price.saturating_sub(fee);\n\n        if to_seller > 0 {\n            sol_transfer(\n                CpiContext::new(\n                    ctx.accounts.system_program.to_account_info(),\n                    SolTransfer {\n                        from: ctx.accounts.buyer.to_account_info(),\n                        to: ctx.accounts.seller.to_account_info(),\n                    },\n                ),\n                to_seller,\n            )?;\n        }\n        if fee > 0 {\n            sol_transfer(\n                CpiContext::new(\n                    ctx.accounts.system_program.to_account_info(),\n                    SolTransfer {\n                        from: ctx.accounts.buyer.to_account_info(),\n                        to: ctx.accounts.treasury.to_account_info(),\n                    },\n                ),\n                fee,\n            )?;\n        }\n\n        let rec = &mut ctx.accounts.name_record;\n        rec.owner = ctx.accounts.buyer.key();\n        rec.resolver = ctx.accounts.buyer.key();\n        Ok(())\n    }"
+  },
+  {
+   "h": "Listing accounts",
+   "path": "programs/naim/src/lib.rs",
+   "a": 1644,
+   "b": 1670,
+   "code": "pub struct BuyWithSol<'info> {\n    #[account(\n        mut,\n        close = seller,\n        has_one = seller @ NaimError::Unauthorized,\n        seeds = [LISTING_SEED, name_hash.as_ref()],\n        bump = listing.bump,\n    )]\n    pub listing: Box<Account<'info, Listing>>,\n    #[account(\n        mut,\n        seeds = [SEED_PREFIX, name_hash.as_ref(), TLD_AGENT],\n        bump = name_record.bump,\n    )]\n    pub name_record: Box<Account<'info, NameRecord>>,\n    #[account(mut)]\n    pub buyer: Signer<'info>,\n    /// CHECK: seller = listing.seller (has_one); receives the sale proceeds + listing rent.\n    #[account(mut)]\n    pub seller: UncheckedAccount<'info>,\n    #[account(seeds = [MARKET_CONFIG_SEED], bump = market_config.bump)]\n    pub market_config: Box<Account<'info, MarketConfig>>,\n    /// CHECK: must equal market_config.treasury; receives the SOL fee.\n    #[account(mut, address = market_config.treasury @ NaimError::Unauthorized)]\n    pub treasury: UncheckedAccount<'info>,\n    pub system_program: Program<'info, System>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "No maximum price for buyers.",
+   "body": "`buy_with_sol` pays whatever the listing says when it executes. A seller who sees a pending purchase can unlist and relist at a higher price first. Take an `expected_price` argument and require it to equal the listing price.",
+   "security": true
+  },
+  {
+   "t": "Buying an expiring name.",
+   "body": "Purchases do not check expiry, so a buyer can pay for a name that lapses tomorrow and can then be reclaimed by anyone after the grace period.",
+   "security": true
+  },
+  {
+   "t": "The hash must match the name.",
+   "body": "Without `sha256(name) == name_hash`, a caller could register a record under one hash while storing a different name. Every instruction that takes both must check it, as `register_name` and `renew_name` do.",
+   "security": true
+  },
+  {
+   "t": "`init_if_needed` reuse.",
+   "body": "Reclaiming relies on the handler resetting every field; a field left over from the previous owner (such as `linked_wallets`) would leak to the new one. Here they are reset explicitly."
+  },
+  {
+   "t": "Short names never expire.",
+   "body": "Permanent four-character names cannot be recovered from lost wallets or squatters."
+  }
+ ],
+ "exercise": {
+  "h": "derive a name’s record and read the market",
+  "steps": [
+   "Pick a name such as `my-agent`. Compute its hash with `crypto.createHash('sha256').update('my-agent').digest()` and derive `PublicKey.findProgramAddressSync([Buffer.from('naim'), hash, Buffer.from('.agent')], programId)` for program `3ASKx88kewLHDJyHibXKTTMEy2DxbZBYYj3WzPSYn3S3`.",
+   "Open [the NAIM console](/dapps/naim/) on Devnet and list **NameRecord** accounts. Find the lab’s registered name, then derive its address from its hash the same way and compare.",
+   "Check the derived address for your own name in the explorer.",
+   "List **Listing** and **TokenConfig** accounts; note the three fee tiers and any listing’s price and currency.",
+   "Run `register_name` with the name `My_Agent` and its hash."
+  ],
+  "expect": [
+   "Your derivation of the lab name’s record matches the listed account; your own name’s address has no account yet.",
+   "`My_Agent` fails with `InvalidName` (uppercase and underscore are not allowed) before any fee is taken."
+  ],
+  "stretch": "Write the `require!` for a buyer’s maximum price and decide which error name it should use."
+ },
+ "check": [
+  {
+   "q": "Why does NAIM hash names before using them as seeds?",
+   "a": "Seeds are limited to 32 bytes; a SHA-256 hash is always 32 bytes, so names up to 63 characters fit."
+  },
+  {
+   "q": "When can an existing name be registered by someone else?",
+   "a": "When it is not permanent and `now >= expiry + grace_period`."
+  },
+  {
+   "q": "How does the stake discount avoid using someone else’s stake?",
+   "a": "The optional stake account is only counted if its `owner` equals the payer."
+  },
+  {
+   "q": "What protects a buyer if the seller transferred the name after listing?",
+   "a": "`buy_with_sol` requires the name record’s owner to equal the listing’s seller."
+  }
+ ]
+}

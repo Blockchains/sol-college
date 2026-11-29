@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Separate the escrow state, a vault token account and a vault-authority PDA.",
+  "Support several confirmation modes and a dispute path with an arbitrator fee.",
+  "Configure protocol fees through a singleton config."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "A marketplace escrow service with terms of business: the platform sets fees once, each job states how completion is confirmed, and disputes go to an arbitrator who takes a fee.",
+ "concepts": [
+  {
+   "h": "Accounts",
+   "body": [
+    "`initialize_protocol` writes `[\"protocol_config\"]`. `create_escrow` writes `[\"escrow\", client, provider, task_hash]` and funds a vault `[\"vault\", escrow]` whose authority is a separate PDA `[\"vault_authority\", escrow]`."
+   ]
+  },
+  {
+   "h": "Confirmation and disputes",
+   "body": [
+    "The provider accepts and submits proof. For multi-signature confirmation, `confirm_completion` pays the provider, collects `protocol_fee_bps` and closes the escrow to the client. `raise_dispute` and `resolve_dispute` handle disagreements, with payouts computed by helper functions on the escrow state."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating and funding",
+   "path": "programs/escrowagent/src/instructions/create.rs",
+   "a": 82,
+   "b": 151,
+   "code": "pub fn handler(\n    ctx: Context<CreateEscrow>,\n    amount: u64,\n    deadline: i64,\n    grace_period: i64,\n    task_hash: [u8; 32],\n    verification_type: VerificationType,\n    criteria_count: u8,\n) -> Result<()> {\n    let config = &ctx.accounts.config;\n\n    // ── L-3: Prevent self-escrow ──\n    require!(\n        ctx.accounts.client.key() != ctx.accounts.provider.key(),\n        AgentVaultError::SelfEscrow\n    );\n\n    // ── H-3: Prevent arbitrator collusion (only when arbitrator is assigned) ──\n    let arbitrator_key = ctx.accounts.arbitrator.key();\n    if arbitrator_key != Pubkey::default() {\n        require!(\n            arbitrator_key != ctx.accounts.client.key()\n                && arbitrator_key != ctx.accounts.provider.key(),\n            AgentVaultError::ArbitratorConflict\n        );\n    }\n\n    // ── Validate inputs against protocol config ──\n    require!(amount > 0, AgentVaultError::AmountZero);\n    require!(amount >= config.min_escrow_amount, AgentVaultError::BelowMinimumAmount);\n    if config.max_escrow_amount > 0 {\n        require!(amount <= config.max_escrow_amount, AgentVaultError::AboveMaximumAmount);\n    }\n\n    let clock = Clock::get()?;\n    require!(deadline > clock.unix_timestamp, AgentVaultError::DeadlineInPast);\n\n    // ── I-3: Deadline must be within max_deadline_seconds from now ──\n    if config.max_deadline_seconds > 0 {\n        require!(\n            deadline <= clock.unix_timestamp + config.max_deadline_seconds,\n            AgentVaultError::DeadlineTooFar\n        );\n    }\n\n    // ── Reject OracleCallback (not yet supported) ──\n    require!(\n        !matches!(verification_type, VerificationType::OracleCallback),\n        AgentVaultError::VerificationTypeMismatch\n    );\n\n    // ── M-3: Grace period must meet protocol minimum ──\n    require!(grace_period >= 0, AgentVaultError::InvalidGracePeriod);\n    require!(\n        grace_period >= config.min_grace_period,\n        AgentVaultError::GracePeriodTooShort\n    );\n\n    // ── Transfer tokens from client to escrow vault ──\n    let transfer_ctx = CpiContext::new(\n        ctx.accounts.token_program.to_account_info(),\n        Transfer {\n            from: ctx.accounts.client_token_account.to_account_info(),\n            to: ctx.accounts.escrow_vault.to_account_info(),\n            authority: ctx.accounts.client.to_account_info(),\n        },\n    );\n    token::transfer(transfer_ctx, amount)?;\n\n    // ── Initialize escrow account (fees from config) ──"
+  },
+  {
+   "h": "Confirming",
+   "path": "programs/escrowagent/src/instructions/confirm.rs",
+   "a": 82,
+   "b": 151,
+   "code": "pub fn handler(ctx: Context<ConfirmCompletion>) -> Result<()> {\n    let clock = Clock::get()?;\n    let escrow = &mut ctx.accounts.escrow;\n\n    let protocol_fee = escrow.calculate_protocol_fee()?;\n    let provider_amount = escrow.provider_payout()?;\n\n    let escrow_key = escrow.key();\n    let vault_authority_bump = ctx.bumps.escrow_vault_authority;\n    let seeds = &[\n        b\"vault_authority\".as_ref(),\n        escrow_key.as_ref(),\n        &[vault_authority_bump],\n    ];\n    let signer_seeds = &[&seeds[..]];\n\n    // Transfer to provider\n    let transfer_provider = CpiContext::new_with_signer(\n        ctx.accounts.token_program.to_account_info(),\n        Transfer {\n            from: ctx.accounts.escrow_vault.to_account_info(),\n            to: ctx.accounts.provider_token_account.to_account_info(),\n            authority: ctx.accounts.escrow_vault_authority.to_account_info(),\n        },\n        signer_seeds,\n    );\n    token::transfer(transfer_provider, provider_amount)?;\n\n    // Transfer protocol fee to the validated fee account\n    if protocol_fee > 0 {\n        let transfer_fee = CpiContext::new_with_signer(\n            ctx.accounts.token_program.to_account_info(),\n            Transfer {\n                from: ctx.accounts.escrow_vault.to_account_info(),\n                to: ctx.accounts.protocol_fee_account.to_account_info(),\n                authority: ctx.accounts.escrow_vault_authority.to_account_info(),\n            },\n            signer_seeds,\n        );\n        token::transfer(transfer_fee, protocol_fee)?;\n    }\n\n    // H-1: Sweep any remaining vault balance to the client.\n    // This handles griefing tokens sent directly to the vault PDA.\n    ctx.accounts.escrow_vault.reload()?;\n    let remainder = ctx.accounts.escrow_vault.amount;\n    if remainder > 0 {\n        let transfer_remainder = CpiContext::new_with_signer(\n            ctx.accounts.token_program.to_account_info(),\n            Transfer {\n                from: ctx.accounts.escrow_vault.to_account_info(),\n                to: ctx.accounts.client_token_account.to_account_info(),\n                authority: ctx.accounts.escrow_vault_authority.to_account_info(),\n            },\n            signer_seeds,\n        );\n        token::transfer(transfer_remainder, remainder)?;\n    }\n\n    // M-1: Close vault token account, return rent to client\n    let close_ctx = CpiContext::new_with_signer(\n        ctx.accounts.token_program.to_account_info(),\n        CloseAccount {\n            account: ctx.accounts.escrow_vault.to_account_info(),\n            destination: ctx.accounts.client.to_account_info(),\n            authority: ctx.accounts.escrow_vault_authority.to_account_info(),\n        },\n        signer_seeds,\n    );\n    token::close_account(close_ctx)?;"
+  },
+  {
+   "h": "Fee helpers",
+   "path": "programs/escrowagent/src/state/escrow.rs",
+   "a": 108,
+   "b": 114,
+   "code": "    pub fn calculate_protocol_fee(&self) -> Result<u64> {\n        (self.amount as u128)\n            .checked_mul(self.protocol_fee_bps as u128)\n            .and_then(|n| n.checked_div(10_000))\n            .and_then(|n| u64::try_from(n).ok())\n            .ok_or(AgentVaultError::Overflow.into())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "A separate authority PDA.",
+   "body": "Using `vault_authority` as signer means the escrow account itself never signs; both must be derived consistently or payouts fail."
+  },
+  {
+   "t": "Arbitrator power.",
+   "body": "Whoever resolves disputes decides the money; check how arbitrators are chosen.",
+   "security": true
+  },
+  {
+   "t": "Expiry paths.",
+   "body": "Make sure `expire_escrow` and `cancel_escrow` cover every state, or funds can be stranded.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "run an escrow to completion",
+  "steps": [
+   "Create a devnet mint. Open [the EscrowAgent console](/dapps/escrowagent/) on Devnet and `create_escrow` for a second wallet as provider.",
+   "From the provider, `accept_escrow` and `submit_proof`.",
+   "From the client, `confirm_completion`."
+  ],
+  "expect": [
+   "The provider receives the amount minus `protocol_fee_bps`, and the escrow account is closed to the client."
+  ],
+  "stretch": "Trace which PDA signs the vault transfer and with which seeds."
+ },
+ "check": [
+  {
+   "q": "Which PDA is the vault’s authority?",
+   "a": "`[\"vault_authority\", escrow]`."
+  },
+  {
+   "q": "Where are protocol fees configured?",
+   "a": "In the singleton `[\"protocol_config\"]` account."
+  },
+  {
+   "q": "Who receives the escrow account’s rent on confirmation?",
+   "a": "The client."
+  }
+ ]
+}

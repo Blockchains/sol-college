@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Escrow SPL tokens between two agents keyed by a service hash.",
+  "Record a verdict (Release, Refund or Split) and pay by it.",
+  "Release on timeout when no dispute is filed."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "Small-claims court for a service deal: payment sits with the court, either party may file, the judge rules for one side or splits it, and if nobody complains in time the money is released.",
+ "concepts": [
+  {
+   "h": "Escrow",
+   "body": [
+    "`deposit` writes `[\"escrow\", agent_a, agent_b, service_hash]` and a vault `[\"vault\", escrow]` owned by the escrow, and moves `amount` from agent A."
+   ]
+  },
+  {
+   "h": "Verdicts",
+   "body": [
+    "Either agent may `file_dispute`; evidence can be submitted; `render_verdict` records Release, Refund or Split. `claim` pays by the verdict (Release pays all to agent B), and `timeout_release` handles undisputed escrows after the timeout."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Depositing",
+   "path": "agent-court-escrow/programs/agent-court-escrow/src/lib.rs",
+   "a": 31,
+   "b": 91,
+   "code": "    pub fn deposit(\n        ctx: Context<Deposit>,\n        amount: u64,\n        service_hash: [u8; HASH_LEN],\n        timeout_seconds: i64,\n    ) -> Result<()> {\n        require!(amount > 0, AgentCourtError::ZeroAmount);\n        require!(\n            timeout_seconds >= MIN_TIMEOUT_SECONDS && timeout_seconds <= MAX_TIMEOUT_SECONDS,\n            AgentCourtError::InvalidTimeout\n        );\n\n        let clock = Clock::get()?;\n        let escrow = &mut ctx.accounts.escrow;\n        escrow.agent_a = ctx.accounts.agent_a.key();\n        escrow.agent_b = ctx.accounts.agent_b.key();\n        escrow.mint = ctx.accounts.mint.key();\n        escrow.amount = amount;\n        escrow.service_hash = service_hash;\n        escrow.status = EscrowStatus::Active;\n        escrow.created_at = clock.unix_timestamp;\n        escrow.timeout_at = clock\n            .unix_timestamp\n            .checked_add(timeout_seconds)\n            .ok_or(AgentCourtError::Overflow)?;\n        escrow.dispute_filed_at = 0;\n        escrow.verdict = Verdict::None;\n        escrow.split_bps_a = 0;\n        escrow.split_bps_b = 0;\n        escrow.evidence_count_a = 0;\n        escrow.evidence_count_b = 0;\n        escrow.evidence_hashes_a = [[0u8; HASH_LEN]; MAX_EVIDENCE_PER_PARTY];\n        escrow.evidence_hashes_b = [[0u8; HASH_LEN]; MAX_EVIDENCE_PER_PARTY];\n        escrow.bump = ctx.bumps.escrow;\n        escrow.vault_bump = ctx.bumps.vault;\n\n        transfer_checked(\n            CpiContext::new(\n                ctx.accounts.token_program.to_account_info(),\n                TransferChecked {\n                    from: ctx.accounts.agent_a_token_account.to_account_info(),\n                    to: ctx.accounts.vault.to_account_info(),\n                    authority: ctx.accounts.agent_a.to_account_info(),\n                    mint: ctx.accounts.mint.to_account_info(),\n                },\n            ),\n            amount,\n            ctx.accounts.mint.decimals,\n        )?;\n\n        emit!(DepositEvent {\n            escrow: escrow.key(),\n            agent_a: escrow.agent_a,\n            agent_b: escrow.agent_b,\n            amount,\n            mint: escrow.mint,\n            timeout_at: escrow.timeout_at,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Rendering a verdict",
+   "path": "agent-court-escrow/programs/agent-court-escrow/src/lib.rs",
+   "a": 165,
+   "b": 208,
+   "code": "    pub fn render_verdict(\n        ctx: Context<RenderVerdict>,\n        verdict: Verdict,\n        split_bps_a: u16,\n        split_bps_b: u16,\n    ) -> Result<()> {\n        let escrow = &mut ctx.accounts.escrow;\n\n        require!(\n            escrow.status == EscrowStatus::Disputed,\n            AgentCourtError::InvalidStatus\n        );\n\n        match verdict {\n            Verdict::Release => {}\n            Verdict::Refund => {}\n            Verdict::Split => {\n                require!(\n                    split_bps_a\n                        .checked_add(split_bps_b)\n                        .ok_or(AgentCourtError::Overflow)?\n                        == 10_000,\n                    AgentCourtError::InvalidSplit\n                );\n            }\n            Verdict::None => {\n                return err!(AgentCourtError::InvalidVerdict);\n            }\n        }\n\n        escrow.status = EscrowStatus::Resolved;\n        escrow.verdict = verdict;\n        escrow.split_bps_a = split_bps_a;\n        escrow.split_bps_b = split_bps_b;\n\n        emit!(VerdictRenderedEvent {\n            escrow: escrow.key(),\n            verdict,\n            split_bps_a,\n            split_bps_b,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Claiming",
+   "path": "agent-court-escrow/programs/agent-court-escrow/src/lib.rs",
+   "a": 268,
+   "b": 337,
+   "code": "    pub fn claim(ctx: Context<Claim>) -> Result<()> {\n        require!(\n            ctx.accounts.escrow.status == EscrowStatus::Resolved,\n            AgentCourtError::InvalidStatus\n        );\n\n        let amount = ctx.accounts.escrow.amount;\n        let verdict = ctx.accounts.escrow.verdict;\n        let split_bps_a = ctx.accounts.escrow.split_bps_a;\n        let decimals = ctx.accounts.mint.decimals;\n        let seeds: &[&[u8]] = &[\n            b\"escrow\",\n            ctx.accounts.escrow.agent_a.as_ref(),\n            ctx.accounts.escrow.agent_b.as_ref(),\n            ctx.accounts.escrow.service_hash.as_ref(),\n            &[ctx.accounts.escrow.bump],\n        ];\n\n        match verdict {\n            Verdict::Release => {\n                transfer_checked(\n                    CpiContext::new_with_signer(\n                        ctx.accounts.token_program.to_account_info(),\n                        TransferChecked {\n                            from: ctx.accounts.vault.to_account_info(),\n                            to: ctx.accounts.agent_b_token_account.to_account_info(),\n                            authority: ctx.accounts.escrow.to_account_info(),\n                            mint: ctx.accounts.mint.to_account_info(),\n                        },\n                        &[seeds],\n                    ),\n                    amount,\n                    decimals,\n                )?;\n            }\n            Verdict::Refund => {\n                transfer_checked(\n                    CpiContext::new_with_signer(\n                        ctx.accounts.token_program.to_account_info(),\n                        TransferChecked {\n                            from: ctx.accounts.vault.to_account_info(),\n                            to: ctx.accounts.agent_a_token_account.to_account_info(),\n                            authority: ctx.accounts.escrow.to_account_info(),\n                            mint: ctx.accounts.mint.to_account_info(),\n                        },\n                        &[seeds],\n                    ),\n                    amount,\n                    decimals,\n                )?;\n            }\n            Verdict::Split => {\n                let amount_a = (amount as u128)\n                    .checked_mul(split_bps_a as u128)\n                    .ok_or(AgentCourtError::Overflow)?\n                    .checked_div(10_000)\n                    .ok_or(AgentCourtError::Overflow)? as u64;\n                let amount_b = amount\n                    .checked_sub(amount_a)\n                    .ok_or(AgentCourtError::Overflow)?;\n\n                if amount_a > 0 {\n                    transfer_checked(\n                        CpiContext::new_with_signer(\n                            ctx.accounts.token_program.to_account_info(),\n                            TransferChecked {\n                                from: ctx.accounts.vault.to_account_info(),\n                                to: ctx.accounts.agent_a_token_account.to_account_info(),\n                                authority: ctx.accounts.escrow.to_account_info(),\n                                mint: ctx.accounts.mint.to_account_info(),"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Who judges?",
+   "body": "The verdict authority decides everything; make it explicit and constrained.",
+   "security": true
+  },
+  {
+   "t": "Split rounding.",
+   "body": "An odd amount split in two leaves a lamport or token unit; decide who gets it."
+  },
+  {
+   "t": "Dispute versus timeout race.",
+   "body": "A dispute filed at the deadline races with `timeout_release`; define which wins.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "escrow and resolve",
+  "steps": [
+   "Open [the Agent Court app](/dapps/agent-court/) on Devnet with a devnet mint. `deposit` to a second wallet with a short timeout.",
+   "From agent B, `file_dispute`.",
+   "Read the escrow’s status, then try `claim` before a verdict."
+  ],
+  "expect": [
+   "The escrow shows a dispute and `claim` fails until a verdict is recorded."
+  ],
+  "stretch": "Compute both payouts of a Split for an odd amount."
+ },
+ "check": [
+  {
+   "q": "What are the escrow seeds?",
+   "a": "`[\"escrow\", agent_a, agent_b, service_hash]`."
+  },
+  {
+   "q": "Who can file a dispute?",
+   "a": "Either agent."
+  },
+  {
+   "q": "What does a Release verdict pay?",
+   "a": "The full amount to agent B."
+  }
+ ]
+}

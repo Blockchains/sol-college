@@ -1,0 +1,92 @@
+{
+ "learn": [
+  "Run a pari-mutuel prediction market: bets pooled per side, winners split the whole pool pro rata.",
+  "Let the outcome be computed from on-chain state (the side with most SOL) instead of an oracle.",
+  "Resolve lazily on the first claim and split fees between creator and protocol."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "A Devnet wallet with about 1.2 SOL (a market needs at least 1 SOL of seed liquidity)."
+ ],
+ "know": "This is a betting pool at a race track: everyone’s stakes on every horse go into one pot, the house takes a cut, and winning tickets share the pot in proportion to what they staked. Here the “race” is decided by the bets themselves: the side holding the most SOL at the end time wins.",
+ "concepts": [
+  {
+   "h": "Market and bets",
+   "body": [
+    "`create_market` opens a market with 2–10 named sides and at least 1 SOL; 2% goes to fees and the rest seeds the sides evenly. Until the end time, anyone may bet 0.01–1 SOL on a side, which adds to that side’s total and to the bettor’s position."
+   ]
+  },
+  {
+   "h": "Resolution and payout",
+   "body": [
+    "After the end time the side with the most SOL wins. The market resolves either through `resolve_market` or on the first claim, so nobody has to run a keeper. Each winner receives their share of the whole pool: their stake divided by the winning side’s total, times everything bet."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a market",
+   "path": "programs/prediction-market/src/lib.rs",
+   "a": 34,
+   "b": 103,
+   "code": "    pub fn create_market(\n        ctx: Context<CreateMarket>,\n        question: String,\n        description: String,\n        end_timestamp: i64,\n        side_names: Vec<String>,\n        initial_amount: u64,\n    ) -> Result<()> {\n        require!(\n            question.len() <= MAX_QUESTION_LEN,\n            ErrorCode::QuestionTooLong\n        );\n        require!(\n            description.len() <= MAX_DESCRIPTION_LEN,\n            ErrorCode::DescriptionTooLong\n        );\n        require!(\n            side_names.len() >= MIN_SIDES && side_names.len() <= MAX_SIDES,\n            ErrorCode::InvalidSideCount\n        );\n        require!(\n            initial_amount >= MIN_CREATION_AMOUNT,\n            ErrorCode::CreationAmountTooSmall\n        );\n\n        let now = Clock::get()?.unix_timestamp;\n        require!(end_timestamp > now, ErrorCode::InvalidEndTimestamp);\n\n        // Validate side names\n        for name in &side_names {\n            require!(\n                name.len() > 0 && name.len() <= MAX_SIDE_NAME_LEN,\n                ErrorCode::SideNameTooLong\n            );\n        }\n\n        // Check for duplicates\n        for i in 0..side_names.len() {\n            for j in (i + 1)..side_names.len() {\n                require!(\n                    side_names[i].to_lowercase() != side_names[j].to_lowercase(),\n                    ErrorCode::DuplicateSideName\n                );\n            }\n        }\n\n        // Calculate fee\n        let fee_amount = initial_amount\n            .checked_mul(CREATION_FEE_BPS as u64)\n            .ok_or(ErrorCode::MathOverflow)?\n            .checked_div(10000)\n            .ok_or(ErrorCode::MathOverflow)?;\n\n        let net_amount = initial_amount\n            .checked_sub(fee_amount)\n            .ok_or(ErrorCode::MathOverflow)?;\n\n        // Transfer SOL from creator to market\n        transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                Transfer {\n                    from: ctx.accounts.creator.to_account_info(),\n                    to: ctx.accounts.market.to_account_info(),\n                },\n            ),\n            initial_amount,\n        )?;\n\n        // Initialize market"
+  },
+  {
+   "h": "Placing a bet",
+   "path": "programs/prediction-market/src/lib.rs",
+   "a": 166,
+   "b": 235,
+   "code": "    pub fn place_bet(\n        ctx: Context<PlaceBet>,\n        side_index: u8,\n        amount: u64,\n    ) -> Result<()> {\n        // Get account info BEFORE creating mutable borrow\n        let market_info = ctx.accounts.market.to_account_info();\n\n        let market = &mut ctx.accounts.market;\n        let position = &mut ctx.accounts.position;\n\n        // Initialize position if this is first bet\n        if position.user == Pubkey::default() {\n            position.user = ctx.accounts.user.key();\n            position.market = market.key();\n            position.total_invested = 0;\n            position.claimed = false;\n            position.bump = ctx.bumps.position;\n            position.bets = [SideBet { amount: 0, has_bet: false }; 10];\n        }\n\n        require!(!market.resolved, ErrorCode::MarketAlreadyResolved);\n        require!(\n            side_index < market.num_sides,\n            ErrorCode::InvalidSideIndex\n        );\n\n        let now = Clock::get()?.unix_timestamp;\n        require!(now < market.end_timestamp, ErrorCode::MarketEnded);\n        require!(amount >= MIN_BET, ErrorCode::BetTooSmall);\n        require!(amount <= MAX_BET, ErrorCode::BetTooLarge);\n\n        // Calculate fee\n        let fee_amount = amount\n            .checked_mul(BET_FEE_BPS as u64)\n            .ok_or(ErrorCode::MathOverflow)?\n            .checked_div(10000)\n            .ok_or(ErrorCode::MathOverflow)?;\n\n        let net_amount = amount\n            .checked_sub(fee_amount)\n            .ok_or(ErrorCode::MathOverflow)?;\n\n        // Transfer SOL from user to market (do this before updating market state)\n        transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                Transfer {\n                    from: ctx.accounts.user.to_account_info(),\n                    to: market_info,\n                },\n            ),\n            amount,\n        )?;\n\n        // Update market\n        market.sides[side_index as usize].total_amount = market.sides[side_index as usize]\n            .total_amount\n            .checked_add(net_amount)\n            .ok_or(ErrorCode::MathOverflow)?;\n\n        market.total_pool = market\n            .total_pool\n            .checked_add(net_amount)\n            .ok_or(ErrorCode::MathOverflow)?;\n\n        market.fee_pool = market\n            .fee_pool\n            .checked_add(fee_amount)\n            .ok_or(ErrorCode::MathOverflow)?;"
+  },
+  {
+   "h": "Claiming winnings",
+   "path": "programs/prediction-market/src/lib.rs",
+   "a": 265,
+   "b": 317,
+   "code": "    pub fn claim_winnings(ctx: Context<ClaimWinnings>) -> Result<()> {\n        let market = &mut ctx.accounts.market;\n        let position = &mut ctx.accounts.position;\n\n        // Try to resolve if not resolved yet\n        if !market.resolved {\n            try_resolve_market(market)?;\n        }\n\n        require!(market.resolved, ErrorCode::MarketNotEnded);\n        require!(!position.claimed, ErrorCode::AlreadyClaimed);\n\n        // Calculate total user bet on all winning sides\n        let mut total_user_bet_on_winners = 0u64;\n        let mut total_winning_side_amounts = 0u64;\n\n        for i in 0..market.num_sides as usize {\n            if market.winning_sides[i] {\n                let user_bet = position.bets[i];\n                if user_bet.has_bet && user_bet.amount > 0 {\n                    total_user_bet_on_winners = total_user_bet_on_winners\n                        .checked_add(user_bet.amount)\n                        .ok_or(ErrorCode::MathOverflow)?;\n                }\n                total_winning_side_amounts = total_winning_side_amounts\n                    .checked_add(market.sides[i].total_amount)\n                    .ok_or(ErrorCode::MathOverflow)?;\n            }\n        }\n\n        require!(total_user_bet_on_winners > 0, ErrorCode::NoWinnings);\n        require!(total_winning_side_amounts > 0, ErrorCode::NoWinnings);\n\n        // Calculate payout: user's proportion of winning bets * total pool\n        let payout = (total_user_bet_on_winners as u128)\n            .checked_mul(market.total_pool as u128)\n            .ok_or(ErrorCode::MathOverflow)?\n            .checked_div(total_winning_side_amounts as u128)\n            .ok_or(ErrorCode::MathOverflow)?;\n\n        let payout = payout as u64;\n        require!(payout > 0, ErrorCode::NoWinnings);\n\n        // Transfer SOL from market to user\n        let market_lamports = ctx.accounts.market.to_account_info();\n        let user_lamports = ctx.accounts.user.to_account_info();\n        **market_lamports.try_borrow_mut_lamports()? -= payout;\n        **user_lamports.try_borrow_mut_lamports()? += payout;\n\n        position.claimed = true;\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "The crowd decides the outcome.",
+   "body": "Because the winning side is simply the largest, a late large bet can flip the result just before the end time. That makes it a game of last-minute capital, not of predicting a real-world event.",
+   "security": true
+  },
+  {
+   "t": "Ties need a rule.",
+   "body": "If two sides hold equal SOL, the code’s comparison order decides; document it or refund ties."
+  },
+  {
+   "t": "Pro-rata rounding.",
+   "body": "Integer division leaves dust in the market account; decide who may sweep it after all claims."
+  }
+ ],
+ "exercise": {
+  "h": "bet and claim on a short market",
+  "steps": [
+   "Open [the Sentient Send app](/dapps/sentient-send/) on Devnet and create a market with two sides and an end time a few minutes ahead.",
+   "Bet 0.01 SOL on side A from one wallet and 0.05 SOL on side B from another.",
+   "Try to bet again after the end time.",
+   "Claim from the side-B wallet, then try to claim from the side-A wallet."
+  ],
+  "expect": [
+   "The late bet is rejected once the end time has passed.",
+   "Side B wins because it holds more SOL; its bettor receives the pool minus fees, and the side-A claim is refused."
+  ],
+  "stretch": "Work out how much the side-A bettor would have needed to add, one second before the end, to win instead."
+ },
+ "check": [
+  {
+   "q": "How is the winning side chosen?",
+   "a": "After the end time, the side with the most SOL staked wins; no oracle is involved."
+  },
+  {
+   "q": "Why resolve on the first claim?",
+   "a": "So no separate keeper transaction is needed; whoever claims first triggers resolution with the same rule."
+  },
+  {
+   "q": "How much does a winner receive?",
+   "a": "Their stake divided by the winning side’s total, times the whole pool after fees."
+  }
+ ]
+}

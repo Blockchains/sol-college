@@ -1,0 +1,92 @@
+{
+ "learn": [
+  "Run a payment channel: deposit once, pay many times off chain with signed cumulative checks, settle once.",
+  "Verify the payer’s check with an Ed25519 instruction at a fixed index.",
+  "Handle disputes, timeouts and facilitator bonds."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 6.16 (AgentsPay) for Ed25519 instruction introspection."
+ ],
+ "know": "A bar tab: you leave a card behind, the bartender adds drinks to a running total you initial each time, and the card is charged once at the end for the latest total. Otomat is that tab for API calls, with the payer’s signature on each running total.",
+ "concepts": [
+  {
+   "h": "Opening a channel",
+   "body": [
+    "`open_channel` writes `[\"channel\", payer, payee, mint]`, an escrow ATA owned by `[\"escrow_auth\", channel]`, and moves the deposit in. Off chain, the payer signs checks over `otomat/v2/check|` + channel + cumulative amount + nonce + expiry (little-endian)."
+   ]
+  },
+  {
+   "h": "Closing",
+   "body": [
+    "`close_channel`, signed by the facilitator, requires instruction 0 of the transaction to be an Ed25519 verification of the latest check. It pays the cumulative amount to the payee, refunds the rest to the payer and closes the channel and escrow ATA. A counterparty can dispute with a higher-nonce check; `timeout_reclaim` lets the payer recover funds after expiry."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Opening",
+   "path": "programs/otomat-rail/src/instructions/channel.rs",
+   "a": 222,
+   "b": 275,
+   "code": "pub fn handle_open_channel(\n    ctx: Context<OpenChannel>,\n    deposit: u64,\n    expiry: i64,\n    facilitator: Pubkey,\n) -> Result<()> {\n    require!(deposit > 0, OtomatError::ZeroAmount);\n    let now = Clock::get()?.unix_timestamp;\n    require!(expiry > now, OtomatError::InvalidExpiry);\n\n    let decimals = ctx.accounts.mint.decimals;\n    transfer_checked(\n        CpiContext::new(\n            ctx.accounts.token_program.to_account_info(),\n            TransferChecked {\n                from: ctx.accounts.payer_ata.to_account_info(),\n                mint: ctx.accounts.mint.to_account_info(),\n                to: ctx.accounts.escrow_ata.to_account_info(),\n                authority: ctx.accounts.payer.to_account_info(),\n            },\n        ),\n        deposit,\n        decimals,\n    )?;\n\n    let channel_key = ctx.accounts.channel.key();\n    let payer_key = ctx.accounts.payer.key();\n    let payee_key = ctx.accounts.payee.key();\n    let mint_key = ctx.accounts.mint.key();\n    let channel_bump = ctx.bumps.channel;\n    let escrow_bump = ctx.bumps.escrow_authority;\n\n    let channel = &mut ctx.accounts.channel;\n    channel.payer = payer_key;\n    channel.payee = payee_key;\n    channel.mint = mint_key;\n    channel.facilitator = facilitator;\n    channel.deposit = deposit;\n    channel.cumulative_paid = 0;\n    channel.nonce = 0;\n    channel.expiry = expiry;\n    channel.status = ChannelStatus::Open;\n    channel.dispute_window_end = 0;\n    channel.bump = channel_bump;\n    channel.escrow_bump = escrow_bump;\n\n    emit!(ChannelOpened {\n        channel: channel_key,\n        payer: payer_key,\n        payee: payee_key,\n        deposit,\n    });\n    Ok(())\n}"
+  },
+  {
+   "h": "Closing with a check",
+   "path": "programs/otomat-rail/src/instructions/channel.rs",
+   "a": 347,
+   "b": 416,
+   "code": "pub fn handle_close_channel(\n    ctx: Context<CloseChannel>,\n    cumulative_amount: u64,\n    nonce: u64,\n    signature: [u8; 64],\n) -> Result<()> {\n    let channel_key = ctx.accounts.channel.key();\n\n    let (payer_key, expiry, deposit, escrow_bump) = {\n        let channel = &ctx.accounts.channel;\n        require!(\n            channel.status == ChannelStatus::Open,\n            OtomatError::InvalidChannelStatus\n        );\n        require!(nonce > channel.nonce, OtomatError::NonceNotIncreasing);\n        require!(\n            cumulative_amount <= channel.deposit,\n            OtomatError::CumulativeExceedsDeposit\n        );\n        (\n            channel.payer,\n            channel.expiry,\n            channel.deposit,\n            channel.escrow_bump,\n        )\n    };\n\n    // Verify the payer-signed check carried by the Ed25519 pre-instruction.\n    let message = build_check_message(&channel_key, cumulative_amount, nonce, expiry);\n    verify_ed25519_check(\n        &ctx.accounts.instructions.to_account_info(),\n        &payer_key.to_bytes(),\n        &message,\n        &signature,\n    )?;\n\n    let refund = deposit\n        .checked_sub(cumulative_amount)\n        .ok_or(OtomatError::CumulativeExceedsDeposit)?;\n    let decimals = ctx.accounts.mint.decimals;\n\n    {\n        let channel = &mut ctx.accounts.channel;\n        channel.cumulative_paid = cumulative_amount;\n        channel.nonce = nonce;\n        channel.status = ChannelStatus::Closed;\n    }\n\n    settle_and_close(\n        &ctx.accounts.token_program,\n        &ctx.accounts.mint,\n        &ctx.accounts.escrow_ata,\n        &ctx.accounts.escrow_authority,\n        &ctx.accounts.payee_ata,\n        &ctx.accounts.payer_ata,\n        &ctx.accounts.payer,\n        &channel_key,\n        escrow_bump,\n        cumulative_amount,\n        refund,\n        decimals,\n    )?;\n\n    emit!(ChannelClosed {\n        channel: channel_key,\n        cumulative_paid: cumulative_amount,\n        refund,\n        nonce,\n    });\n    Ok(())"
+  },
+  {
+   "h": "Checking the Ed25519 instruction",
+   "path": "programs/otomat-rail/src/ed25519.rs",
+   "a": 37,
+   "b": 106,
+   "code": "pub fn verify_ed25519_check(\n    instructions_sysvar: &AccountInfo,\n    expected_pubkey: &[u8; 32],\n    expected_message: &[u8],\n    expected_signature: &[u8; 64],\n) -> Result<()> {\n    let ix = load_instruction_at_checked(0, instructions_sysvar)?;\n    require_keys_eq!(\n        ix.program_id,\n        ED25519_PROGRAM_ID,\n        OtomatError::MissingEd25519Instruction\n    );\n\n    let data = ix.data;\n    require!(\n        data.len() >= SIGNATURE_OFFSETS_START + SIGNATURE_OFFSETS_SERIALIZED_SIZE,\n        OtomatError::InvalidSignature\n    );\n    // Channel checks carry exactly one signature.\n    require!(data[0] == 1, OtomatError::InvalidSignature);\n\n    // Parse the single Ed25519SignatureOffsets record (little-endian u16 fields).\n    let read_u16 = |at: usize| -> usize { u16::from_le_bytes([data[at], data[at + 1]]) as usize };\n\n    let signature_offset = read_u16(SIGNATURE_OFFSETS_START);\n    let signature_instruction_index = read_u16(SIGNATURE_OFFSETS_START + 2);\n    let pubkey_offset = read_u16(SIGNATURE_OFFSETS_START + 4);\n    let pubkey_instruction_index = read_u16(SIGNATURE_OFFSETS_START + 6);\n    let message_offset = read_u16(SIGNATURE_OFFSETS_START + 8);\n    let message_size = read_u16(SIGNATURE_OFFSETS_START + 10);\n    let message_instruction_index = read_u16(SIGNATURE_OFFSETS_START + 12);\n\n    // Each *_instruction_index selects which instruction's data the Ed25519\n    // native program reads the pubkey/message/signature from; `0xffff` means\n    // \"this instruction\". They MUST all be `0xffff` so the bytes the native\n    // program cryptographically verifies are exactly the bytes parsed below\n    // out of `data`. Otherwise an attacker can point an index at a second\n    // instruction that carries a genuine (attacker-signed) tuple — which the\n    // native program verifies and accepts — while placing the *expected*\n    // payer pubkey/message here for our comparison to read, forging a check\n    // the payer never signed.\n    const THIS_INSTRUCTION_INDEX: usize = 0xffff;\n    require!(\n        signature_instruction_index == THIS_INSTRUCTION_INDEX\n            && pubkey_instruction_index == THIS_INSTRUCTION_INDEX\n            && message_instruction_index == THIS_INSTRUCTION_INDEX,\n        OtomatError::InvalidSignature\n    );\n\n    require!(\n        pubkey_offset + PUBKEY_SERIALIZED_SIZE <= data.len(),\n        OtomatError::InvalidSignature\n    );\n    require!(\n        signature_offset + SIGNATURE_SERIALIZED_SIZE <= data.len(),\n        OtomatError::InvalidSignature\n    );\n    require!(\n        message_offset + message_size <= data.len(),\n        OtomatError::InvalidSignature\n    );\n\n    let actual_pubkey = &data[pubkey_offset..pubkey_offset + PUBKEY_SERIALIZED_SIZE];\n    let actual_signature = &data[signature_offset..signature_offset + SIGNATURE_SERIALIZED_SIZE];\n    let actual_message = &data[message_offset..message_offset + message_size];\n\n    require!(\n        actual_pubkey == expected_pubkey.as_ref(),\n        OtomatError::InvalidSignature\n    );"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Cumulative, not incremental.",
+   "body": "Each check states the total so far, so only the latest matters and replaying an old one pays less, not more.",
+   "security": true
+  },
+  {
+   "t": "Fixed index is strict.",
+   "body": "Requiring instruction 0 means wallets that add compute-budget instructions first break settlement."
+  },
+  {
+   "t": "Facilitator honesty.",
+   "body": "The facilitator can submit an older check; disputes with a higher nonce exist to correct this, but only within the window.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "open and close a channel",
+  "steps": [
+   "Open [the Otomat app](/dapps/otomat/) on Devnet and `open_channel` with your devnet mint and a small deposit.",
+   "Read the channel and escrow ATA.",
+   "Open the lab’s `close_channel` transaction in the explorer and decode the Ed25519 message."
+  ],
+  "expect": [
+   "The escrow ATA holds the deposit.",
+   "The lab close starts with the Ed25519 instruction; its message begins with `otomat/v2/check|`."
+  ],
+  "stretch": "Explain why a check with a lower nonce cannot win a dispute."
+ },
+ "check": [
+  {
+   "q": "What does a check sign?",
+   "a": "The domain prefix, channel, cumulative amount, nonce and expiry."
+  },
+  {
+   "q": "Where must the Ed25519 instruction be?",
+   "a": "At index 0 of the transaction."
+  },
+  {
+   "q": "What happens to unused deposit on close?",
+   "a": "It is refunded to the payer."
+  }
+ ]
+}

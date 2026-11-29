@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Give an agent a spending session with per-request and daily caps and a merchant allow-list.",
+  "Roll a daily counter forward using the clock.",
+  "Pass unused optional accounts correctly."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 7.2 (AgentWallet) for another policy wallet."
+ ],
+ "know": "A child’s prepaid card with parental controls: a per-purchase limit, a daily limit, and only approved shops. The parent can freeze it and approve purchases that exceed a limit.",
+ "concepts": [
+  {
+   "h": "Vault and session",
+   "body": [
+    "`init_vault` writes `[\"vault\", owner]` and its ATA; the owner deposits and withdraws. `create_session` writes `[\"session\", vault, agent]` with caps and a merchant list."
+   ]
+  },
+  {
+   "h": "Paying",
+   "body": [
+    "`agent_pay`, signed by the agent, pays a listed merchant from the vault ATA after checking caps; the daily spent counter resets when the day rolls over. Larger requests can go through `request_approval` for the owner to approve or reject. Optional accounts (registry, ATOM, pending) that are not used must be passed as the program id with older Anchor clients."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Paying as the agent",
+   "path": "programs/allowance/src/instructions/agent_pay.rs",
+   "a": 62,
+   "b": 131,
+   "code": "pub fn handler(ctx: Context<AgentPay>, amount: u64, reason: String) -> Result<()> {\n    let now = Clock::get()?.unix_timestamp;\n    let merchant = ctx.accounts.merchant.key();\n    let vault_key = ctx.accounts.vault.key();\n    let session_key = ctx.accounts.session.key();\n\n    // 1. switches and expiry\n    require!(!ctx.accounts.vault.frozen, AllowanceError::Frozen);\n    require!(!ctx.accounts.session.revoked, AllowanceError::Revoked);\n    require!(!ctx.accounts.session.is_expired(now), AllowanceError::Expired);\n\n    // 2. the payment itself\n    require!(amount > 0, AllowanceError::ZeroAmount);\n    check_reason(&reason)?;\n\n    // 3. per-request cap, or a one-time approved voucher\n    let pending_key = match ctx.accounts.pending.as_mut() {\n        Some(p) => {\n            // has_one only matches the session address, which a session closed and recreated\n            // for the same agent keeps. Re-deriving the PDA from this instance's created_at\n            // binds the voucher to the session instance it was approved for, so an approval\n            // granted to an earlier instance cannot be spent by a later one.\n            let expected = Pubkey::create_program_address(\n                &[\n                    PENDING_SEED,\n                    session_key.as_ref(),\n                    &ctx.accounts.session.created_at.to_le_bytes(),\n                    &p.nonce.to_le_bytes(),\n                    &[p.bump],\n                ],\n                ctx.program_id,\n            )\n            .map_err(|_| error!(AllowanceError::PendingMismatch))?;\n            require_keys_eq!(p.key(), expected, AllowanceError::PendingMismatch);\n            require_keys_eq!(p.merchant, merchant, AllowanceError::PendingMismatch);\n            require!(p.amount == amount, AllowanceError::PendingMismatch);\n            require!(p.status == PendingStatus::Approved, AllowanceError::PendingNotApproved);\n            p.status = PendingStatus::Used;\n            p.resolved_at = now;\n            Some(p.key())\n        }\n        None => {\n            require!(amount <= ctx.accounts.session.per_request_cap, AllowanceError::OverRequestCap);\n            None\n        }\n    };\n\n    // 4. daily caps (an approval still counts against them)\n    let s = &mut ctx.accounts.session;\n    s.roll_day(now);\n    let new_daily = s.spent_today.checked_add(amount).ok_or(AllowanceError::MathOverflow)?;\n    require!(new_daily <= s.daily_cap, AllowanceError::OverDailyCap);\n\n    // 5. merchant: listed cap, or reputation gate + shared cap\n    let mut reputation_score = None;\n    match s.merchants.iter_mut().find(|m| m.merchant == merchant) {\n        Some(m) => {\n            let n = m.spent_today.checked_add(amount).ok_or(AllowanceError::MathOverflow)?;\n            require!(n <= m.daily_cap, AllowanceError::OverMerchantCap);\n            m.spent_today = n;\n        }\n        None => {\n            require!(s.other_daily_cap > 0, AllowanceError::NotListed);\n            let (agent_acc, stats_acc) = match (&ctx.accounts.registry_agent, &ctx.accounts.atom_stats) {\n                (Some(a), Some(b)) => (a, b),\n                _ => return err!(AllowanceError::ReputationAccountMissing),\n            };\n            let score = reputation::score_for(agent_acc, stats_acc, &merchant)?;\n            require!(score >= s.min_reputation, AllowanceError::LowReputation);\n            let n = s.other_spent_today.checked_add(amount).ok_or(AllowanceError::MathOverflow)?;"
+  },
+  {
+   "h": "Creating a session",
+   "path": "programs/allowance/src/instructions/create_session.rs",
+   "a": 32,
+   "b": 81,
+   "code": "pub fn handler(ctx: Context<CreateSession>, p: SessionParams) -> Result<()> {\n    let now = Clock::get()?.unix_timestamp;\n\n    require!(p.expires_at > now, AllowanceError::BadExpiry);\n    require!(\n        p.per_request_cap > 0 && p.daily_cap > 0 && p.per_request_cap <= p.daily_cap && p.min_reputation <= 100,\n        AllowanceError::BadCaps\n    );\n    require!(p.merchants.len() <= MAX_MERCHANTS, AllowanceError::TooManyMerchants);\n\n    let mut merchants = Vec::with_capacity(p.merchants.len());\n    for (i, m) in p.merchants.iter().enumerate() {\n        require!(m.label.len() <= MAX_LABEL_LEN, AllowanceError::LabelTooLong);\n        require!(m.daily_cap > 0, AllowanceError::BadCaps);\n        require!(\n            !p.merchants[..i].iter().any(|o| o.merchant == m.merchant),\n            AllowanceError::DuplicateMerchant\n        );\n        merchants.push(MerchantCap {\n            merchant: m.merchant,\n            label: m.label.clone(),\n            daily_cap: m.daily_cap,\n            spent_today: 0,\n        });\n    }\n\n    let vault = &mut ctx.accounts.vault;\n    vault.session_count = vault.session_count.checked_add(1).ok_or(AllowanceError::MathOverflow)?;\n\n    let s = &mut ctx.accounts.session;\n    s.vault = vault.key();\n    s.agent = ctx.accounts.agent.key();\n    s.per_request_cap = p.per_request_cap;\n    s.daily_cap = p.daily_cap;\n    s.spent_today = 0;\n    s.other_daily_cap = p.other_daily_cap;\n    s.other_spent_today = 0;\n    s.min_reputation = p.min_reputation;\n    s.day_start = now;\n    s.expires_at = p.expires_at;\n    s.created_at = now;\n    s.revoked = false;\n    s.total_paid = 0;\n    s.pending_nonce = 0;\n    s.merchants = merchants;\n    s.bump = ctx.bumps.session;\n\n    emit!(SessionCreated { vault: s.vault, session: s.key(), agent: s.agent, at: now });\n    Ok(())\n}"
+  },
+  {
+   "h": "Rolling the day",
+   "path": "programs/allowance/src/state.rs",
+   "a": 62,
+   "b": 71,
+   "code": "    pub fn roll_day(&mut self, now: i64) {\n        if now - self.day_start >= DAY_SECONDS {\n            self.day_start = now;\n            self.spent_today = 0;\n            self.other_spent_today = 0;\n            for m in self.merchants.iter_mut() {\n                m.spent_today = 0;\n            }\n        }\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Day boundaries.",
+   "body": "A day computed from `unix_timestamp` lets an agent spend the daily cap twice around midnight; a rolling window avoids this.",
+   "security": true
+  },
+  {
+   "t": "Allow-lists by address.",
+   "body": "A merchant allow-list must compare token account owners, not just account addresses supplied by the agent.",
+   "security": true
+  },
+  {
+   "t": "Optional account placeholders.",
+   "body": "Passing the wrong placeholder for an unused optional account causes confusing constraint errors."
+  }
+ ],
+ "exercise": {
+  "h": "limit an agent",
+  "steps": [
+   "Open [the Allowance app](/dapps/allowance-solana/) on Devnet with your devnet mint. `init_vault` and deposit.",
+   "Create a session for a second wallet with a per-request cap of 10 and one merchant.",
+   "From the agent, pay 5 to that merchant, then 20, then 5 to another address."
+  ],
+  "expect": [
+   "The first payment succeeds; the over-cap and unlisted-merchant payments fail."
+  ],
+  "stretch": "Work out how the daily cap behaves across a day boundary."
+ },
+ "check": [
+  {
+   "q": "What are the session’s seeds?",
+   "a": "`[\"session\", vault, agent]`."
+  },
+  {
+   "q": "Who signs `agent_pay`?",
+   "a": "The session’s agent."
+  },
+  {
+   "q": "How are unused optional accounts passed?",
+   "a": "As the program id."
+  }
+ ]
+}

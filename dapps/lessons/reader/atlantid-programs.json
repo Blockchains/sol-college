@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Gate one-time configuration on the program’s upgrade authority.",
+  "Require an agent account from another program (the 8004 registry) before opening a vault.",
+  "Understand owner-bypass of policy caps."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 7.9 (Equxi) for the upgrade-authority gate."
+ ],
+ "know": "A company card linked to a registered employee: the card can only be issued for someone in the HR system, the employee’s spending is capped, and the account owner can spend without caps.",
+ "concepts": [
+  {
+   "h": "Root config",
+   "body": [
+    "`initialize_root_config` must be signed by the program’s upgrade authority (read from the ProgramData account), so nobody can front-run initialisation."
+   ]
+  },
+  {
+   "h": "Agent vaults",
+   "body": [
+    "`create_vault` requires an 8004 `AgentAccount` at `[\"agent\", asset]` on the official registry, with `atom_enabled` set and a matching owner, and opens `[\"vault\", owner, agent_asset]` with an associated token account owned by the vault authority. The agent spends within policy caps; the owner can spend without them and withdraw."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a vault",
+   "path": "programs/agent_vault/src/instructions/create_vault.rs",
+   "a": 74,
+   "b": 119,
+   "code": "pub fn handler(ctx: Context<CreateVault>) -> Result<()> {\n    let agent_8004 = &ctx.accounts.agent_8004_account;\n\n    // PDA seeds guarantee asset match — only need owner + ATOM checks\n    require!(\n        agent_8004.owner == ctx.accounts.owner.key(),\n        VaultError::OwnerMismatch\n    );\n    require!(agent_8004.atom_enabled, VaultError::AtomNotEnabled);\n\n    // Collect creation fee\n    let fee = ctx.accounts.root_config.creation_fee_lamports;\n    if fee > 0 {\n        let cpi_context = CpiContext::new(\n            ctx.accounts.system_program.to_account_info(),\n            anchor_lang::system_program::Transfer {\n                from: ctx.accounts.owner.to_account_info(),\n                to: ctx.accounts.treasury.to_account_info(),\n            },\n        );\n        anchor_lang::system_program::transfer(cpi_context, fee)?;\n    }\n\n    let vault = &mut ctx.accounts.vault_account;\n    vault.agent_asset = ctx.accounts.agent_asset.key();\n    vault.owner = ctx.accounts.owner.key();\n    vault.policy = Policy {\n        daily_cap: 0,\n        per_tx_cap: 0,\n        paused: false,\n    };\n    vault.spend_window_start = Clock::get()?.unix_timestamp;\n    vault.spent_in_window = 0;\n    vault.created_slot = Clock::get()?.slot;\n    vault.bump = ctx.bumps.vault_account;\n    vault.vault_authority_bump = ctx.bumps.vault_authority;\n\n    emit!(VaultCreated {\n        owner: vault.owner,\n        vault: vault.key(),\n        agent_asset: vault.agent_asset,\n        slot: vault.created_slot,\n    });\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Spending",
+   "path": "programs/agent_vault/src/instructions/spend.rs",
+   "a": 47,
+   "b": 116,
+   "code": "pub fn handler(ctx: Context<Spend>, amount: u64) -> Result<()> {\n    let vault = &mut ctx.accounts.vault_account;\n    let authority_key = ctx.accounts.authority.key();\n    let agent_8004 = &ctx.accounts.agent_8004_account;\n\n    if authority_key == vault.owner {\n        // Owner path: bypass all policy caps\n    } else if agent_8004.agent_wallet == Some(authority_key) {\n        require!(agent_8004.owner == vault.owner, VaultError::OwnerMismatch);\n\n        // Agent wallet path: enforce policies\n        require!(!vault.policy.paused, VaultError::VaultPaused);\n\n        require!(\n            amount <= vault.policy.per_tx_cap,\n            VaultError::ExceedsPerTxCap\n        );\n\n        let now = Clock::get()?.unix_timestamp;\n        if now - vault.spend_window_start >= SECONDS_PER_DAY {\n            vault.spend_window_start = now;\n            vault.spent_in_window = 0;\n        }\n\n        require!(\n            vault\n                .spent_in_window\n                .checked_add(amount)\n                .ok_or(VaultError::Overflow)?\n                <= vault.policy.daily_cap,\n            VaultError::ExceedsDailyCap\n        );\n\n        vault.spent_in_window = vault\n            .spent_in_window\n            .checked_add(amount)\n            .ok_or(VaultError::Overflow)?;\n    } else if agent_8004.agent_wallet.is_none() {\n        return Err(VaultError::AgentWalletNotSet.into());\n    } else {\n        return Err(VaultError::NotAuthorized.into());\n    }\n\n    // Execute transfer\n    let vault_key = vault.key();\n    let seeds = &[\n        VAULT_AUTHORITY_SEED,\n        vault_key.as_ref(),\n        &[vault.vault_authority_bump],\n    ];\n    let signer_seeds = &[&seeds[..]];\n\n    let cpi_accounts = Transfer {\n        from: ctx.accounts.vault_token_account.to_account_info(),\n        to: ctx.accounts.recipient_token_account.to_account_info(),\n        authority: ctx.accounts.vault_authority.to_account_info(),\n    };\n    let cpi_program = ctx.accounts.token_program.to_account_info();\n    let cpi_ctx = CpiContext::new_with_signer(cpi_program, cpi_accounts, signer_seeds);\n\n    transfer(cpi_ctx, amount)?;\n\n    emit!(VaultSpend {\n        vault: vault_key,\n        authority: authority_key,\n        amount,\n        recipient: ctx.accounts.recipient_token_account.key(),\n        slot: Clock::get()?.slot,\n    });\n"
+  },
+  {
+   "h": "Root config",
+   "path": "programs/agent_vault/src/lib.rs",
+   "a": 22,
+   "b": 27,
+   "code": "    pub fn initialize_root_config(\n        ctx: Context<InitializeRootConfig>,\n        creation_fee_lamports: u64,\n    ) -> Result<()> {\n        instructions::initialize_root_config::handler(ctx, creation_fee_lamports)\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Owner bypass.",
+   "body": "Spending as the vault owner ignores caps by design; if the owner key is also used by automation, the caps protect nothing.",
+   "security": true
+  },
+  {
+   "t": "Cross-program accounts.",
+   "body": "Reading another program’s account is only safe after checking its owner program and discriminator.",
+   "security": true
+  },
+  {
+   "t": "Self-referencing seeds.",
+   "body": "Some instructions (such as `close_vault`) derive PDAs from their own fields, so clients must supply them."
+  }
+ ],
+ "exercise": {
+  "h": "open a vault for an agent",
+  "steps": [
+   "Open [the Atlantid console](/dapps/atlantid-programs/) on Devnet and list the root config and vault accounts.",
+   "Try `create_vault` with an asset that has no registry agent account.",
+   "Read a lab vault’s policy caps."
+  ],
+  "expect": [
+   "`create_vault` fails because the 8004 agent account is missing or not enabled."
+  ],
+  "stretch": "List the checks needed before trusting the registry’s `AgentAccount`."
+ },
+ "check": [
+  {
+   "q": "Who can initialise the root config?",
+   "a": "Only the program’s upgrade authority."
+  },
+  {
+   "q": "What must exist before a vault is created?",
+   "a": "An enabled 8004 agent account with a matching owner."
+  },
+  {
+   "q": "Do caps apply to the owner?",
+   "a": "No; the owner bypasses them."
+  }
+ ]
+}

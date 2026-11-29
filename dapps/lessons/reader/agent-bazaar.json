@@ -1,0 +1,92 @@
+{
+ "learn": [
+  "Number registrations with a global counter and use it as a PDA seed.",
+  "Understand the write-lock contention a global counter creates.",
+  "Bound a platform fee in basis points."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) for `register_agent`, whose PDAs depend on the protocol’s current `agent_count`."
+ ],
+ "know": "Like auto-increment IDs in a database, Agent Bazaar gives each new agent the next number. On Solana that number lives in one account that every registration must write, which has consequences for throughput.",
+ "concepts": [
+  {
+   "h": "Counter seeds",
+   "body": [
+    "`initialize` writes the `[\"protocol\"]` PDA with `platform_fee_bps` of at most 10,000. `register_agent` derives the identity and reputation PDAs from the current `agent_count` as a little-endian u64 (the first agent uses 0) and then increments it."
+   ]
+  },
+  {
+   "h": "Contention",
+   "body": [
+    "Every registration writes the protocol account, so registrations in the same block are serialised, and two clients reading the same count race: the loser’s transaction names PDAs that no longer match and fails."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Registering an agent",
+   "path": "programs/agent_bazaar/src/lib.rs",
+   "a": 30,
+   "b": 80,
+   "code": "    pub fn register_agent(\n        ctx: Context<RegisterAgent>,\n        name: String,\n        description: String,\n        agent_uri: String,\n        categories: Vec<String>,\n    ) -> Result<()> {\n        require!(name.len() >= MIN_NAME_LEN, ErrorCode::NameTooShort);\n        require!(name.len() <= MAX_NAME_LEN, ErrorCode::NameTooLong);\n        require!(description.len() <= MAX_DESC_LEN, ErrorCode::DescriptionTooLong);\n        require!(agent_uri.len() <= MAX_URI_LEN, ErrorCode::UriTooLong);\n        require!(categories.len() <= MAX_CATEGORIES, ErrorCode::TooManyCategories);\n        for cat in &categories {\n            require!(cat.len() <= MAX_CATEGORY_LEN, ErrorCode::CategoryTooLong);\n        }\n\n        let state = &mut ctx.accounts.protocol_state;\n        let agent_id = state.agent_count;\n        state.agent_count += 1;\n\n        let clock = Clock::get()?;\n        let agent = &mut ctx.accounts.agent_identity;\n        agent.agent_id = agent_id;\n        agent.owner = ctx.accounts.owner.key();\n        agent.agent_wallet = ctx.accounts.owner.key();\n        agent.name = name;\n        agent.description = description;\n        agent.agent_uri = agent_uri;\n        agent.active = true;\n        agent.registered_at = clock.unix_timestamp;\n        agent.updated_at = clock.unix_timestamp;\n        agent.bump = ctx.bumps.agent_identity;\n\n        let rep = &mut ctx.accounts.agent_reputation;\n        rep.agent_id = agent_id;\n        rep.total_ratings = 0;\n        rep.rating_sum = 0;\n        rep.total_volume = 0;\n        rep.unique_raters = 0;\n        rep.rating_distribution = [0; 5];\n        rep.last_rated_at = 0;\n        rep.bump = ctx.bumps.agent_reputation;\n\n        emit!(AgentRegistered {\n            agent_id,\n            owner: ctx.accounts.owner.key(),\n            name: agent.name.clone(),\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Initialising the protocol",
+   "path": "programs/agent_bazaar/src/lib.rs",
+   "a": 17,
+   "b": 28,
+   "code": "    pub fn initialize(ctx: Context<Initialize>, platform_fee_bps: u16) -> Result<()> {\n        require!(platform_fee_bps <= 10000, ErrorCode::InvalidFee);\n        let state = &mut ctx.accounts.protocol_state;\n        state.authority = ctx.accounts.authority.key();\n        state.agent_count = 0;\n        state.platform_fee_bps = platform_fee_bps;\n        state.fee_vault = ctx.accounts.authority.key();\n        state.total_transactions = 0;\n        state.total_volume = 0;\n        state.bump = ctx.bumps.protocol_state;\n        Ok(())\n    }"
+  },
+  {
+   "h": "Feedback",
+   "path": "programs/agent_bazaar/src/lib.rs",
+   "a": 150,
+   "b": 219,
+   "code": "    pub fn submit_feedback(\n        ctx: Context<SubmitFeedback>,\n        agent_id: u64,\n        rating: u8,\n        comment_hash: [u8; 32],\n        amount_paid: u64,\n        timestamp: i64,\n    ) -> Result<()> {\n        require!(rating >= 1 && rating <= 5, ErrorCode::InvalidRating);\n        require!(amount_paid > 0, ErrorCode::InvalidAmount);\n        require!(timestamp > 0, ErrorCode::InvalidTimestamp);\n\n        // SECURITY: Prevent self-rating on-chain\n        require!(\n            ctx.accounts.rater.key() != ctx.accounts.agent_identity.owner,\n            ErrorCode::SelfRating\n        );\n\n        let clock = Clock::get()?;\n        require!(\n            timestamp <= clock.unix_timestamp,\n            ErrorCode::FutureTimestamp\n        );\n        require!(\n            timestamp >= clock.unix_timestamp - 86400, // Max 24h old\n            ErrorCode::TimestampTooOld\n        );\n\n        // SECURITY: Enforce per-rater cooldown to prevent sybil spam from same wallet\n        let rater_state = &mut ctx.accounts.rater_state;\n        if rater_state.last_feedback_at > 0 {\n            require!(\n                clock.unix_timestamp - rater_state.last_feedback_at >= MIN_FEEDBACK_INTERVAL,\n                ErrorCode::FeedbackTooFrequent\n            );\n        }\n        rater_state.rater = ctx.accounts.rater.key();\n        rater_state.agent_id = agent_id;\n        rater_state.last_feedback_at = clock.unix_timestamp;\n        rater_state.feedback_count = rater_state.feedback_count.checked_add(1)\n            .ok_or(ErrorCode::ArithmeticOverflow)?;\n        rater_state.bump = ctx.bumps.rater_state;\n\n        let feedback = &mut ctx.accounts.feedback;\n        feedback.agent_id = agent_id;\n        feedback.rater = ctx.accounts.rater.key();\n        feedback.rating = rating;\n        feedback.comment_hash = comment_hash;\n        feedback.tx_signature = [0u8; 64]; // simplified for hackathon\n        feedback.amount_paid = amount_paid;\n        feedback.created_at = timestamp;\n        feedback.bump = ctx.bumps.feedback;\n\n        let rep = &mut ctx.accounts.agent_reputation;\n        rep.total_ratings = rep.total_ratings.checked_add(1)\n            .ok_or(ErrorCode::ArithmeticOverflow)?;\n        rep.rating_sum = rep.rating_sum.checked_add(rating as u64)\n            .ok_or(ErrorCode::ArithmeticOverflow)?;\n        rep.total_volume = rep.total_volume.checked_add(amount_paid)\n            .ok_or(ErrorCode::ArithmeticOverflow)?;\n        rep.rating_distribution[(rating - 1) as usize] = rep.rating_distribution[(rating - 1) as usize]\n            .checked_add(1).ok_or(ErrorCode::ArithmeticOverflow)?;\n        rep.last_rated_at = timestamp;\n        // SECURITY: Only increment unique_raters on first feedback from this rater\n        // (rater_state.feedback_count was already incremented above, so ==1 means first time)\n        if rater_state.feedback_count == 1 {\n            rep.unique_raters = rep.unique_raters.checked_add(1)\n                .ok_or(ErrorCode::ArithmeticOverflow)?;\n        }\n"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Global counters serialise writes.",
+   "body": "All registrations lock the same account. Prefer seeds from the owner’s key when you do not need a global order."
+  },
+  {
+   "t": "Stale counts fail.",
+   "body": "Clients must read `agent_count` immediately before sending and retry on a seeds error."
+  },
+  {
+   "t": "Feedback needs limits.",
+   "body": "If any wallet can submit feedback repeatedly, reputation is cheap to inflate (compare Lesson 5.4, SAID).",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "register with the counter",
+  "steps": [
+   "Open [the Agent Bazaar console](/dapps/agent-bazaar/) on Devnet and list the **ProtocolState** account; note `agentCount`.",
+   "Derive the identity PDA from that count (8 bytes, little-endian) using the seeds in the walkthrough.",
+   "Using the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) (slug `agent-bazaar`), call `registerAgent` with those PDAs.",
+   "Send it again with the same, now stale, count."
+  ],
+  "expect": [
+   "The first registration succeeds and `agentCount` increases by one.",
+   "The stale one fails with a seeds constraint error."
+  ],
+  "stretch": "Redesign the seeds so registrations by different owners never contend."
+ },
+ "check": [
+  {
+   "q": "What seeds the agent PDAs?",
+   "a": "The protocol’s current `agent_count` as a little-endian u64."
+  },
+  {
+   "q": "Why do simultaneous registrations conflict?",
+   "a": "They write the same counter account and may derive the same PDAs from the same count."
+  },
+  {
+   "q": "What bound applies to `platform_fee_bps`?",
+   "a": "At most 10,000 (100%)."
+  }
+ ]
+}

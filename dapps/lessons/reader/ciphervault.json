@@ -1,0 +1,118 @@
+{
+ "learn": [
+  "Model a multisig as owners, a threshold, numbered proposals and per-owner approval flags.",
+  "Hold SOL in a program-owned PDA so the program can debit it directly.",
+  "Audit an execute instruction for the relationships it must check: proposal to multisig, vault to multisig, recipient to proposal, and not already executed.",
+  "Validate configuration (threshold, owners) when it is created."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.7 (protecting state transitions).",
+  "Two Devnet wallets with about 1.2 SOL between them."
+ ],
+ "know": "A multisig is a joint bank account that needs, say, two of three signatures for a payment. The bank keeps a list of signatories, a rule for how many are needed, and a record of each payment request and who has signed it. CipherVault implements that list, rule and record, and is a good place to practise spotting what an execute step forgets to check.",
+ "concepts": [
+  {
+   "h": "Multisig, vault and proposals",
+   "body": [
+    "`create_multisig` stores owners, threshold and name at `[\"multisig\", creator, name]` and creates a zero-byte vault at `[\"vault\", multisig]`. Because Anchor’s `init` assigns that account to this program, the program can later move its lamports with `sub_lamports`/`add_lamports`. A proposal lives at `[\"transaction\", multisig, transaction_count]` with an amount, recipient and one approval flag per owner, the proposer’s already set."
+   ]
+  },
+  {
+   "h": "Approving",
+   "body": [
+    "`approval` finds the signer’s index in `owners` and sets that flag. Each owner can only flip their own flag, and flipping it twice changes nothing, so approvals are counted per owner, not per call."
+   ]
+  },
+  {
+   "h": "What execute must prove",
+   "body": [
+    "A safe execute checks that the proposal belongs to this multisig, that the vault is this multisig’s vault, that the recipient is the one approved, that the proposal has not run yet, and that enough flags are set. Every missing link is a way to reuse approvals for something else."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/cipher-valut/src/`.",
+ "walk": [
+  {
+   "h": "Creating the multisig and vault",
+   "path": "programs/cipher-valut/src/state/multisig.rs",
+   "a": 16,
+   "b": 44,
+   "code": "#[derive(Accounts)]\n#[instruction(threshold:u8,owners:Vec<Pubkey>,name:String,amount:u64)]\npub struct Initialize<'info> {\n    #[account(init,payer=creator,\n        space=8+\n        8+   //\n        60+   //max owners size = 15\n        1200+  // max no of tokens hold = 1000\n        64+   // sol amount\n        4+//creator:pubkey\n       2+\n       32,//vault pda\n        seeds=[b\"multisig\",creator.key().as_ref(),name.as_ref()],\n        bump\n    )]\n    pub multi_sig: Account<'info, Multisig>,\n\n    #[account(init,\n        payer=creator,\n        space=0,\n        seeds=[b\"vault\",multi_sig.key().as_ref()],\n    bump)]\n    /// CHECK: vault storing sol not a dataccount\n    pub vault: AccountInfo<'info>,\n\n    #[account(mut)]\n    pub creator: Signer<'info>,\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Owner approvals",
+   "path": "programs/cipher-valut/src/instruction_handler/approval_instruction.rs",
+   "a": 5,
+   "b": 29,
+   "code": "pub fn approval_handler(ctx: Context<ApprovalContext>) -> Result<()> {\n    let owner_index = ctx\n        .accounts\n        .multisig\n        .owners\n        .iter()\n        .position(|&owner| owner == ctx.accounts.approver.key());\n\n    let approval_vec = &mut ctx.accounts.transaction.approval;\n    let threshold = ctx.accounts.multisig.threshold;\n\n    if let Some(position) = owner_index {\n        approval_vec[position] = true;\n\n        let num_approval = approval_vec\n            .iter()\n            .filter(|&&approve_val| approve_val == true)\n            .count();\n        if num_approval >= threshold.into() {}\n    } else {\n        return err!(MyError::InvalidOwnerError);\n    }\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Execute",
+   "path": "programs/cipher-valut/src/instruction_handler/fn_execute.rs",
+   "a": 5,
+   "b": 60,
+   "after": [
+    "None of the accounts is tied to another: `transaction_account` is not checked against `multisig`, `vault` against `multisig.vault`, `reciepient_account` against the proposal’s recipient, and `executed` is never checked. Any signer can replay one approved proposal to drain the vault to any address."
+   ],
+   "code": "pub fn transaction_execute(ctx: Context<TransactionExecuteContext>) -> Result<()> {\n    let clock = Clock::get()?;\n    let reciepient_account = &ctx.accounts.reciepient_account;\n    let transaction_account = &ctx.accounts.transaction_account;\n    let multisig_account = &ctx.accounts.multisig;\n    let vault_account = &ctx.accounts.vault;\n    let approval_count = transaction_account\n        .approval\n        .iter()\n        .filter(|&&approved| approved == true)\n        .count();\n    let Enoughsol = transaction_account.amount.checked_add(1).ok_or(MyError::Overflow)?;;\n    require!(\n        multisig_account.threshold <= approval_count as u8,\n        MyError::NotEnoughApproval\n    );\n    require!(vault_account.lamports() > Enoughsol ,MyError::NotEnoughSol);\n\n    if 0 < transaction_account.amount {\n        vault_account.sub_lamports(ctx.accounts.transaction_account.amount)?;\n        reciepient_account.add_lamports(ctx.accounts.transaction_account.amount)?;\n\n         ctx.accounts.multisig.tx_pending = ctx.accounts.multisig.tx_pending.checked_sub(1).ok_or(MyError::Underflow)?;\n\n    }\n\n    if 0<transaction_account.spl_token.amount{\n\n\n\n    }\n      ctx.accounts.transaction_account.executed = true;\n      ctx.accounts.transaction_account.executed_at= clock.unix_timestamp;\n\n    Ok(())\n}\n\n#[derive(Accounts)]\npub struct TransactionExecuteContext<'info> {\n    #[account(mut)]\n    pub multisig: Account<'info, Multisig>,\n    #[account(mut)]\n    pub signer: Signer<'info>,\n#[account(mut)]\n    pub transaction_account: Account<'info, TransactionAccount>,\n\n    #[account(mut)]\n    /// CHECK: this sol vault not dataccount\n    pub vault: AccountInfo<'info>,\n\n #[account(mut)]\n    /// CHECK: this sol vault not dataccount\n    pub reciepient_account: AccountInfo<'info>,\n\n    pub system_program: Program<'info, System>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Unlinked accounts in execute.",
+   "body": "Add `has_one = multisig` on the proposal, `address = multisig.vault` on the vault, `constraint = reciepient_account.key() == transaction_account.reciepient`, and `constraint = !transaction_account.executed`.",
+   "security": true
+  },
+  {
+   "t": "Unvalidated threshold.",
+   "body": "`create_multisig` accepts a threshold of 0 (every proposal passes) or above the number of owners (nothing ever passes). Require `1 <= threshold <= owners.len()`.",
+   "security": true
+  },
+  {
+   "t": "A balance check on an unset field.",
+   "body": "`create_transaction` compares the vault balance with `transaction_account.amount` before setting it, so the check always compares with 0."
+  },
+  {
+   "t": "Executed SPL transfers that do nothing.",
+   "body": "The SPL branch of execute is empty, yet the proposal is marked executed. Unimplemented paths should return an error.",
+   "security": true
+  },
+  {
+   "t": "`#[instruction]` must match the handler.",
+   "body": "The `Initialize` attribute declares `amount: u64` while the handler takes `Option<u64>`. Anchor decodes the attribute’s arguments from the same bytes, so mismatched types can make valid calls fail to deserialise."
+  }
+ ],
+ "exercise": {
+  "h": "run a 2-of-2 payment",
+  "steps": [
+   "Open [the CipherVault app](/dapps/ciphervault/) on Devnet with wallet A. Create a multisig with owners A and B, threshold 2 and an initial balance of 0.5 SOL.",
+   "In the explorer, open the vault PDA: 0 bytes of data, owned by the CipherVault program, holding 0.5 SOL plus rent.",
+   "Propose sending 0.1 SOL to a third address. Try to execute it with only A’s approval.",
+   "Switch to wallet B, approve and execute.",
+   "Check the recipient’s balance and the proposal’s `executed` flag."
+  ],
+  "expect": [
+   "Execution with one approval fails with `NotEnoughApproval`.",
+   "After B approves, execution sends 0.1 SOL and marks the proposal executed."
+  ],
+  "stretch": "Read `fn_execute.rs` again and write down three different transactions an attacker could send after one legitimate approval, one for each missing constraint."
+ },
+ "check": [
+  {
+   "q": "Why can the program debit the vault without a System Program CPI?",
+   "a": "The vault was created with Anchor `init`, which assigns it to the CipherVault program; a program may debit accounts it owns."
+  },
+  {
+   "q": "Why does approving twice from the same owner not add a second approval?",
+   "a": "Approvals are a flag per owner index; setting an already-true flag changes nothing."
+  },
+  {
+   "q": "Name two checks missing from execute.",
+   "a": "Any two of: the proposal belongs to this multisig; the vault is the multisig’s vault; the recipient matches the proposal; the proposal has not already been executed."
+  },
+  {
+   "q": "What thresholds should `create_multisig` reject?",
+   "a": "0 and anything greater than the number of owners."
+  }
+ ]
+}

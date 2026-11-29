@@ -1,0 +1,89 @@
+{
+ "learn": [
+  "Size an account from declared maxima and reallocate to add voters.",
+  "Enforce one vote per position per allow-listed wallet.",
+  "Distinguish logging results from storing them."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions)."
+ ],
+ "know": "A club election: the secretary sets up positions and candidates, lists eligible members, opens and closes the polls, and announces winners.",
+ "concepts": [
+  {
+   "h": "Elections",
+   "body": [
+    "An election is `[election_name, authority]`. The authority sets maximum positions and candidates and an initial voter list; space is computed from these. Each position starts with an Abstain candidate. `add_voter` reallocates the account."
+   ]
+  },
+  {
+   "h": "Voting and results",
+   "body": [
+    "The authority toggles the election open; each allow-listed wallet votes once per position. `tally_votes` only writes counts to the program log. `get_winner`, which requires the election closed, stores the top candidate(s) for each position, keeping ties."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Voting",
+   "path": "backend/programs/backend/src/lib.rs",
+   "a": 168,
+   "b": 220,
+   "code": "    pub fn vote(\n        ctx: Context<Vote>,\n        election_name: String,\n        authority: Pubkey,\n        position_index: u32,  // Index of the position being voted for\n        candidate_index: u32, // Index of the candidate being voted for\n    ) -> Result<()> {\n        let election = &mut ctx.accounts.election;\n        let voter_key = ctx.accounts.voter.key();\n\n        // Ensure the election is open before voting\n        require!(election.is_open == true, VoteError::ElectionIsClosed);\n\n        // Ensure the position index is valid\n        require!(\n            (position_index as usize) < election.positions.len(),\n            VoteError::InvalidPosition\n        );\n\n        // Ensure the voter is allowed to vote\n        require!(\n            election.voters.contains(&voter_key),\n            VoteError::VoterNotAllowed\n        );\n\n        // Ensure the voter has not already voted for this position\n        for vote in election.votes.iter() {\n            if vote.voter == voter_key && vote.position_index == position_index {\n                return Err(VoteError::AlreadyVoted.into());\n            }\n        }\n\n        // Get the position and candidate\n        let position = &mut election.positions[position_index as usize];\n        require!(\n            (candidate_index as usize) < position.candidates.len(),\n            VoteError::InvalidCandidate\n        );\n\n        let candidate = &mut position.candidates[candidate_index as usize];\n\n        // Increment the candidate's vote count\n        candidate.vote_count += 1;\n\n        // Record the vote in the votes list\n        election.votes.push(VoteRecord {\n            voter: voter_key,\n            position_index,\n            candidate_index,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Tallying",
+   "path": "backend/programs/backend/src/lib.rs",
+   "a": 222,
+   "b": 247,
+   "code": "    pub fn tally_votes(ctx: Context<TallyVotes>, election_name: String) -> Result<()> {\n        let election = &ctx.accounts.election; //does not need to be mutable\n\n        // Ensure the signer is the authority\n        require!(\n            ctx.accounts.authority.key() == election.authority,\n            VoteError::Unauthorized\n        );\n\n        // Iterate over all positions\n        for (position_index, position) in election.positions.iter().enumerate() {\n            msg!(\"Position {}: {}\", position_index, position.name);\n\n            // Iterate over all candidates in the position\n            for (candidate_index, candidate) in position.candidates.iter().enumerate() {\n                msg!(\n                    \"  Candidate {}: {} has {} votes\",\n                    candidate_index,\n                    candidate.name,\n                    candidate.vote_count\n                );\n            }\n        }\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Storing winners",
+   "path": "backend/programs/backend/src/lib.rs",
+   "a": 249,
+   "b": 292,
+   "code": "    pub fn get_winner(ctx: Context<GetWinner>, election_name: String) -> Result<()> {\n        let election = &mut ctx.accounts.election;\n\n        // Ensure the signer is the authority\n        require!(\n            ctx.accounts.authority.key() == election.authority,\n            VoteError::Unauthorized\n        );\n\n        // Ensure the election is closed before getting winners\n        require!(election.is_open == false, GetWinnerError::ElectionIsOpen);\n\n        let mut winners: Vec<Winner> = Vec::new(); // Updated to store multiple winners\n\n        for position in &election.positions {\n            let mut max_vote_count: u64 = 0;\n            let mut top_candidates: Vec<String> = Vec::new();\n\n            for candidate in &position.candidates {\n                if candidate.vote_count > max_vote_count {\n                    // Found a new candidate with the highest votes, reset the top candidates list\n                    max_vote_count = candidate.vote_count;\n                    top_candidates.clear();\n                    top_candidates.push(candidate.name.clone());\n                } else if candidate.vote_count == max_vote_count {\n                    // Tie detected, add this candidate to the top candidates list\n                    top_candidates.push(candidate.name.clone());\n                }\n            }\n\n            // If there are candidates tied for the top position, record them\n            if !top_candidates.is_empty() {\n                winners.push(Winner {\n                    position_name: position.name.clone(),\n                    candidate_names: top_candidates, // Store the list of tied candidates\n                });\n            }\n        }\n\n        // Store the winners in the election account\n        election.winners = winners;\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Logs are not state.",
+   "body": "Results that only appear in logs cannot be read by other programs and are pruned by RPCs."
+  },
+  {
+   "t": "Authority controls the polls.",
+   "body": "The authority can open and close at will, and could close early when results suit them.",
+   "security": true
+  },
+  {
+   "t": "Fixed maxima.",
+   "body": "Space fixed at creation means positions and candidates cannot exceed the declared maxima."
+  }
+ ],
+ "exercise": {
+  "h": "run a small election",
+  "steps": [
+   "Open [the DevOS voting app](/dapps/devos-decentralized-voting/) on Devnet. Create an election with one position, two candidates and your two wallets as voters.",
+   "Open it and vote from both; vote twice from one.",
+   "Close it and get the winner."
+  ],
+  "expect": [
+   "The second vote is refused; the winner is stored only after closing."
+  ],
+  "stretch": "Run `tally_votes` and find the counts in the transaction logs."
+ },
+ "check": [
+  {
+   "q": "What are the election seeds?",
+   "a": "`[election_name, authority]`."
+  },
+  {
+   "q": "What does `tally_votes` do?",
+   "a": "It only logs the counts."
+  },
+  {
+   "q": "When can `get_winner` run?",
+   "a": "Only when the election is closed."
+  }
+ ]
+}

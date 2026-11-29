@@ -1,0 +1,89 @@
+{
+ "learn": [
+  "Escrow SOL in a program-owned PDA keyed by payer and a transaction id.",
+  "Release through a designated platform wallet that takes a fee.",
+  "Spot rent left in unclosed accounts."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity)."
+ ],
+ "know": "A payment processor holds the customer’s money and releases it to the merchant on confirmation, keeping a fee. Lattice Escrow is that processor, with the “lattice wallet” as the confirming party.",
+ "concepts": [
+  {
+   "h": "Escrow PDA",
+   "body": [
+    "`create_escrow` writes `[\"escrow\", payer, transaction_id]` and transfers the amount into it with a System Program transfer."
+   ]
+  },
+  {
+   "h": "Release",
+   "body": [
+    "`release_escrow` must be signed by the recorded `lattice_wallet`. It debits the PDA directly, paying the agent `amount − fee` and the lattice wallet a fee of `amount / 67` (about 1.5%). The rent stays in the PDA."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 11,
+   "b": 62,
+   "code": "    pub fn create_escrow(\n        ctx: Context<CreateEscrow>,\n        transaction_id: String,\n        amount_lamports: u64,\n        timeout_seconds: i64,\n    ) -> Result<()> {\n        let clock      = Clock::get()?;\n        let payer_key  = ctx.accounts.payer.key();\n        let agent_key  = ctx.accounts.agent.key();\n        let wallet_key = ctx.accounts.lattice_wallet.key();\n        let expires    = clock.unix_timestamp + timeout_seconds;\n        let fee        = amount_lamports / 67;\n        let bump       = ctx.bumps.escrow_account;\n        let tx_id      = transaction_id.clone();\n\n        // Set escrow fields\n        {\n            let escrow             = &mut ctx.accounts.escrow_account;\n            escrow.transaction_id  = transaction_id;\n            escrow.payer           = payer_key;\n            escrow.agent           = agent_key;\n            escrow.lattice_wallet  = wallet_key;\n            escrow.amount          = amount_lamports;\n            escrow.fee             = fee;\n            escrow.status          = EscrowStatus::Pending;\n            escrow.created_at      = clock.unix_timestamp;\n            escrow.expires_at      = expires;\n            escrow.bump            = bump;\n        }\n\n        // Transfer SOL from payer into escrow PDA\n        system_program::transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                system_program::Transfer {\n                    from: ctx.accounts.payer.to_account_info(),\n                    to:   ctx.accounts.escrow_account.to_account_info(),\n                },\n            ),\n            amount_lamports,\n        )?;\n\n        emit!(EscrowCreated {\n            transaction_id: tx_id,\n            payer:          payer_key,\n            agent:          agent_key,\n            amount:         amount_lamports,\n            expires_at:     expires,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Releasing",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 66,
+   "b": 98,
+   "code": "    pub fn release_escrow(ctx: Context<ReleaseEscrow>) -> Result<()> {\n        let clock = Clock::get()?;\n\n        // Read all values before mutating\n        let status      = ctx.accounts.escrow_account.status.clone();\n        let expires_at  = ctx.accounts.escrow_account.expires_at;\n        let amount      = ctx.accounts.escrow_account.amount;\n        let fee         = ctx.accounts.escrow_account.fee;\n        let tx_id       = ctx.accounts.escrow_account.transaction_id.clone();\n        let agent_key   = ctx.accounts.agent.key();\n\n        require!(status == EscrowStatus::Pending, EscrowError::AlreadySettled);\n        require!(clock.unix_timestamp <= expires_at, EscrowError::Expired);\n\n        let agent_amount = amount - fee;\n\n        // Mutate status\n        ctx.accounts.escrow_account.status = EscrowStatus::Released;\n\n        // Transfer lamports\n        **ctx.accounts.escrow_account.to_account_info().lamports.borrow_mut() -= agent_amount + fee;\n        **ctx.accounts.agent.to_account_info().lamports.borrow_mut()          += agent_amount;\n        **ctx.accounts.lattice_wallet.to_account_info().lamports.borrow_mut() += fee;\n\n        emit!(EscrowReleased {\n            transaction_id: tx_id,\n            agent:          agent_key,\n            amount:         agent_amount,\n            fee,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Refunding",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 102,
+   "b": 130,
+   "code": "    pub fn refund_escrow(ctx: Context<RefundEscrow>) -> Result<()> {\n        let clock = Clock::get()?;\n\n        let status      = ctx.accounts.escrow_account.status.clone();\n        let expires_at  = ctx.accounts.escrow_account.expires_at;\n        let amount      = ctx.accounts.escrow_account.amount;\n        let lattice_key = ctx.accounts.escrow_account.lattice_wallet;\n        let tx_id       = ctx.accounts.escrow_account.transaction_id.clone();\n        let payer_key   = ctx.accounts.payer.key();\n\n        require!(status == EscrowStatus::Pending, EscrowError::AlreadySettled);\n\n        let expired      = clock.unix_timestamp > expires_at;\n        let is_authority = ctx.accounts.authority.key() == lattice_key;\n        require!(expired || is_authority, EscrowError::NotExpiredYet);\n\n        ctx.accounts.escrow_account.status = EscrowStatus::Refunded;\n\n        **ctx.accounts.escrow_account.to_account_info().lamports.borrow_mut() -= amount;\n        **ctx.accounts.payer.to_account_info().lamports.borrow_mut()          += amount;\n\n        emit!(EscrowRefunded {\n            transaction_id: tx_id,\n            payer:          payer_key,\n            amount,\n        });\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "The platform decides.",
+   "body": "Only the lattice wallet can release, so the payer trusts it completely.",
+   "security": true
+  },
+  {
+   "t": "Odd fee arithmetic.",
+   "body": "Dividing by 67 gives about 1.49% and rounds down; basis points make fees explicit."
+  },
+  {
+   "t": "Rent stays locked.",
+   "body": "Without closing the PDA, its rent is never returned to the payer."
+  }
+ ],
+ "exercise": {
+  "h": "escrow and release",
+  "steps": [
+   "Open [the Lattice escrow console](/dapps/lattice-escrow/) on Devnet and `create_escrow` for 0.067 SOL with a transaction id and an agent address.",
+   "Try `release_escrow` from your own wallet.",
+   "Read the escrow’s `latticeWallet`."
+  ],
+  "expect": [
+   "Your release fails because you are not the lattice wallet."
+  ],
+  "stretch": "Compute the agent payout and fee for 0.067 SOL."
+ },
+ "check": [
+  {
+   "q": "Who can release?",
+   "a": "Only the recorded lattice wallet."
+  },
+  {
+   "q": "What is the fee for 67,000,000 lamports?",
+   "a": "1,000,000 lamports (amount / 67)."
+  },
+  {
+   "q": "Where does the rent go?",
+   "a": "It stays in the PDA because the account is not closed."
+  }
+ ]
+}

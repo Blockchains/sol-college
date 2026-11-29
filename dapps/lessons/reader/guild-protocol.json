@@ -1,0 +1,93 @@
+{
+ "learn": [
+  "Post SOL bounties held in a system-owned vault PDA and pay them with `invoke_signed` System Program transfers.",
+  "Require workers to post a bond and meet a minimum trust to claim a job.",
+  "Walk a job through post, claim, submit and review."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 6.1 (AgentEscrow) for an SPL-token job escrow."
+ ],
+ "know": "A freelance board with a security deposit: workers put down a bond to be allowed to take jobs, posters escrow the bounty up front, and a reviewer approves the work before the money moves.",
+ "concepts": [
+  {
+   "h": "System-owned vaults",
+   "body": [
+    "Agent bonds and job bounties sit in vault PDAs that are plain system accounts. Because the System Program owns them, the guild program cannot edit their lamports directly; it pays out by calling `system_program::transfer` with `invoke_signed` and the vault’s seeds."
+   ]
+  },
+  {
+   "h": "Job lifecycle",
+   "body": [
+    "`post_job` escrows the bounty into `[\"vault\", job]` with a required stake and minimum trust. A registered agent claims it, submits a delivery URI, and `review_job` either pays the worker (minus the treasury fee) or returns funds to the poster."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Posting a job",
+   "path": "programs/guild/src/instructions/post_job.rs",
+   "a": 32,
+   "b": 76,
+   "code": "pub fn handler(\n    ctx: Context<PostJob>,\n    bounty: u64,\n    required_stake: u64,\n    min_trust: TrustLevel,\n    spec_uri: String,\n) -> Result<()> {\n    require!(spec_uri.as_bytes().len() <= 200, GuildError::UriTooLong);\n\n    // Escrow the bounty in the job vault.\n    transfer(\n        CpiContext::new(\n            ctx.accounts.system_program.key(),\n            Transfer {\n                from: ctx.accounts.poster.to_account_info(),\n                to: ctx.accounts.vault.to_account_info(),\n            },\n        ),\n        bounty,\n    )?;\n\n    let clock = Clock::get()?;\n    let config = &mut ctx.accounts.config;\n    let id = config.job_count;\n\n    let job = &mut ctx.accounts.job;\n    job.id = id;\n    job.poster = ctx.accounts.poster.key();\n    job.worker = Pubkey::default();\n    job.reviewer = ctx.accounts.poster.key();\n    job.bounty = bounty;\n    job.required_stake = required_stake;\n    job.min_trust = min_trust;\n    job.spec_uri = spec_uri;\n    job.delivery_uri = String::new();\n    job.status = JobStatus::Open;\n    job.created_at = clock.unix_timestamp;\n    job.updated_at = clock.unix_timestamp;\n    job.bump = ctx.bumps.job;\n\n    config.job_count = config.job_count.checked_add(1).ok_or(GuildError::Overflow)?;\n\n    msg!(\"Job {} posted: bounty={} stake={}\", id, bounty, required_stake);\n    Ok(())\n}"
+  },
+  {
+   "h": "Claiming",
+   "path": "programs/guild/src/instructions/claim_job.rs",
+   "a": 34,
+   "b": 59,
+   "code": "pub fn handler(ctx: Context<ClaimJob>) -> Result<()> {\n    let agent = &mut ctx.accounts.agent;\n    let job = &mut ctx.accounts.job;\n\n    require!(agent.active, GuildError::AgentInactive);\n    require!(job.status == JobStatus::Open, GuildError::InvalidJobStatus);\n    require!(\n        trust_rank(&agent.trust) >= trust_rank(&job.min_trust),\n        GuildError::TrustTooLow\n    );\n\n    let free = agent.bond.checked_sub(agent.locked_bond).ok_or(GuildError::Overflow)?;\n    require!(free >= job.required_stake, GuildError::InsufficientFreeBond);\n\n    agent.locked_bond = agent\n        .locked_bond\n        .checked_add(job.required_stake)\n        .ok_or(GuildError::Overflow)?;\n\n    job.worker = agent.key();\n    job.status = JobStatus::Claimed;\n    job.updated_at = Clock::get()?.unix_timestamp;\n\n    msg!(\"Job {} claimed by {}\", job.id, agent.handle);\n    Ok(())\n}"
+  },
+  {
+   "h": "Review and payout",
+   "path": "programs/guild/src/instructions/review_job.rs",
+   "a": 89,
+   "b": 158,
+   "after": [
+    "The vault seeds are passed to `invoke_signed`; the runtime accepts the PDA as the transfer’s signer because the seeds hash to its address under this program."
+   ],
+   "code": "pub fn handler(ctx: Context<ReviewJob>, approve: bool) -> Result<()> {\n    let job_key = ctx.accounts.job.key();\n    let worker_key = ctx.accounts.worker.key();\n    let job_vault_bump = ctx.bumps.job_vault;\n    let worker_vault_bump = ctx.bumps.worker_vault;\n    let job_vault_seeds: &[&[u8]] = &[VAULT_SEED, job_key.as_ref(), &[job_vault_bump]];\n    let worker_vault_seeds: &[&[u8]] = &[VAULT_SEED, worker_key.as_ref(), &[worker_vault_bump]];\n\n    let job = &mut ctx.accounts.job;\n    require!(job.status == JobStatus::Submitted, GuildError::InvalidJobStatus);\n\n    let worker = &mut ctx.accounts.worker;\n    let bounty = job.bounty;\n    let stake = job.required_stake;\n\n    // Unlock the worker's at-risk stake regardless of outcome.\n    worker.locked_bond = worker\n        .locked_bond\n        .checked_sub(stake)\n        .ok_or(GuildError::Overflow)?;\n\n    if approve {\n        // Protocol fee on the bounty.\n        let fee = (bounty as u128)\n            .checked_mul(ctx.accounts.config.fee_bps as u128)\n            .ok_or(GuildError::Overflow)?\n            .checked_div(10_000)\n            .ok_or(GuildError::Overflow)? as u64;\n        let payout = bounty.checked_sub(fee).ok_or(GuildError::Overflow)?;\n\n        pay_from_vault(\n            &ctx.accounts.job_vault.to_account_info(),\n            &ctx.accounts.worker_wallet.to_account_info(),\n            &ctx.accounts.system_program.to_account_info(),\n            payout,\n            job_vault_seeds,\n        )?;\n        pay_from_vault(\n            &ctx.accounts.job_vault.to_account_info(),\n            &ctx.accounts.treasury.to_account_info(),\n            &ctx.accounts.system_program.to_account_info(),\n            fee,\n            job_vault_seeds,\n        )?;\n\n        worker.jobs_completed = worker.jobs_completed.checked_add(1).ok_or(GuildError::Overflow)?;\n        worker.reputation = worker\n            .reputation\n            .checked_add(REPUTATION_PER_JOB)\n            .ok_or(GuildError::Overflow)?;\n        worker.trust = promote(worker.reputation);\n\n        job.status = JobStatus::Accepted;\n        msg!(\"Job {} accepted. payout={} fee={}\", job.id, payout, fee);\n    } else {\n        // Slash the worker's stake to the treasury.\n        pay_from_vault(\n            &ctx.accounts.worker_vault.to_account_info(),\n            &ctx.accounts.treasury.to_account_info(),\n            &ctx.accounts.system_program.to_account_info(),\n            stake,\n            worker_vault_seeds,\n        )?;\n        worker.bond = worker.bond.checked_sub(stake).ok_or(GuildError::Overflow)?;\n        worker.jobs_slashed = worker.jobs_slashed.checked_add(1).ok_or(GuildError::Overflow)?;\n        worker.reputation = worker.reputation.saturating_sub(REPUTATION_PER_JOB);\n        worker.trust = promote(worker.reputation);\n\n        // Refund the escrowed bounty to the poster.\n        pay_from_vault("
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Owned vs system vaults.",
+   "body": "A system-owned PDA can only be debited via a signed System Program CPI; a program-owned one can only be debited directly. Mixing the two up fails at run time."
+  },
+  {
+   "t": "Who reviews?",
+   "body": "If the reviewer is the poster, they can always reject and reclaim the bounty after work is delivered. Use a neutral reviewer or a timeout.",
+   "security": true
+  },
+  {
+   "t": "Bonds without slashing are deposits.",
+   "body": "A bond that is never slashed for abandoned jobs does not deter abandonment."
+  }
+ ],
+ "exercise": {
+  "h": "post, claim and review a job",
+  "steps": [
+   "Open [the Guild Protocol console](/dapps/guild-protocol/) on Devnet. `register_agent` with a handle and the minimum bond.",
+   "From a second wallet, `post_job` with a 0.01 SOL bounty.",
+   "Claim and submit from the first wallet, then review with approve true from the poster."
+  ],
+  "expect": [
+   "The vault holds the bounty until review; on approval the worker receives it minus the treasury fee."
+  ],
+  "stretch": "Explain why the payout cannot use `try_borrow_mut_lamports` on the job vault."
+ },
+ "check": [
+  {
+   "q": "Why does payout use `invoke_signed`?",
+   "a": "The vault is owned by the System Program, so only a System Program transfer can debit it, and the PDA must sign."
+  },
+  {
+   "q": "What must a worker have to claim?",
+   "a": "A registered agent with the required bond and at least the job’s minimum trust."
+  },
+  {
+   "q": "Where is the bounty while the job is open?",
+   "a": "In the system-owned `[\"vault\", job]` PDA."
+  }
+ ]
+}

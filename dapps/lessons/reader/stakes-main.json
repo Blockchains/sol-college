@@ -1,0 +1,89 @@
+{
+ "learn": [
+  "Issue gov tokens at a pool price and raise that price by distributing bribes daily.",
+  "Unstake into a linear 20-day vesting position."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 4.2 (Colosseum) for simple staking."
+ ],
+ "know": "Like shares in a fund: as income (bribes) is added, each share is worth more tokens, and redemptions are paid out in instalments.",
+ "concepts": [
+  {
+   "h": "Pools and gov tokens",
+   "body": [
+    "Anyone opens a pool for a token for a 2 SOL fee. Stakers deposit and receive gov tokens at the pool’s gov price."
+   ]
+  },
+  {
+   "h": "Bribes and vesting",
+   "body": [
+    "Bribes are token transfers into the pool vault; `sync_bribes` credits a daily share, raising each gov token’s value. Unstaking burns gov tokens and creates a vesting position that unlocks linearly over 20 days."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Gov tokens for a stake",
+   "path": "programs/stakes-wtf/src/state/staking_pool.rs",
+   "a": 58,
+   "b": 65,
+   "code": "    pub fn get_gov_amount_for_stake(&self, stake_amount: u64) -> Result<u64> {\n        let amount = stake_amount as u128 * self.gov_price as u128 / GOV_PRICE_DENOMINATOR as u128;\n        if amount > u64::MAX as u128 {\n            Err(error!(StakesError::ValueOverflow))\n        } else {\n            Ok(amount as u64)\n        }\n    }"
+  },
+  {
+   "h": "Bribe accrual",
+   "path": "programs/stakes-wtf/src/state/staking_pool.rs",
+   "a": 76,
+   "b": 103,
+   "code": "    pub fn get_current_bribe_amount(&self, total_balance: u64) -> u64 {\n        if self.active_balance == 0 {\n            return 0\n        }\n\n        let current_timestamp = Clock::get().unwrap().unix_timestamp;\n        let periods_passed: i64 = (current_timestamp - self.last_bribe_distribution_timestamp) / SECONDS_PER_DAY;\n\n        if periods_passed <= 0 {\n            return 0\n        }\n\n        let total_bribes = total_balance - self.active_balance;\n        let current_share = total_bribes * BRIBE_SHARE_PER_DAY / 1000 * periods_passed as u64;\n        let min_share = total_balance * BRIBE_MIN_SHARE_PER_DAY / 1000;\n\n        if current_share >= total_bribes {\n            total_bribes\n        } else if current_share <= min_share {\n            if min_share > total_bribes {\n                total_bribes\n            } else {\n                min_share\n            }\n        } else {\n            current_share\n        }\n    }"
+  },
+  {
+   "h": "Vesting",
+   "path": "programs/stakes-wtf/src/state/vesting_position.rs",
+   "a": 35,
+   "b": 48,
+   "code": "    pub fn get_current_claim_amount (&self, token_balance: u64) -> (u64, bool) {\n        let mut amount: u64 = 0;\n        let current_timestamp = Clock::get().unwrap().unix_timestamp;\n        let periods_passed: i64 = (current_timestamp - self.last_claim_timestamp) / SECONDS_PER_DAY;\n        if periods_passed > 0 {\n            amount = periods_passed as u64 * self.claim_per_day\n        }\n        // If there is not enough tokens for a new claim next day, return whole balance and mark bool = true to close account\n        if token_balance < amount + self.claim_per_day {\n            return (token_balance, true)\n        } else {\n            return (amount, false)\n        }\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Price manipulation.",
+   "body": "Anyone can send tokens to the vault; check how direct transfers affect the gov price.",
+   "security": true
+  },
+  {
+   "t": "Precision.",
+   "body": "Price maths with integers needs a scale factor or small stakes round to zero."
+  },
+  {
+   "t": "Vesting delays exits.",
+   "body": "20-day vesting means stakers cannot exit quickly in a crisis."
+  }
+ ],
+ "exercise": {
+  "h": "stake, bribe and unstake",
+  "steps": [
+   "Open [the Stakes app](/dapps/stakes-main/) on Devnet and stake into a lab pool; note gov tokens received.",
+   "Send some tokens to the pool vault, run `sync_bribes`, and read the gov price.",
+   "Unstake and read your vesting position."
+  ],
+  "expect": [
+   "The gov price rises after sync; the vesting position unlocks over 20 days."
+  ],
+  "stretch": "Compute your claimable amount after one day."
+ },
+ "check": [
+  {
+   "q": "What does `sync_bribes` change?",
+   "a": "The pool’s gov price, by crediting a daily share of bribes."
+  },
+  {
+   "q": "What happens on unstake?",
+   "a": "Gov tokens are burned and a 20-day linear vesting position is created."
+  },
+  {
+   "q": "What does opening a pool cost?",
+   "a": "2 SOL."
+  }
+ ]
+}

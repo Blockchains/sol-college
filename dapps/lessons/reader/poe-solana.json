@@ -1,0 +1,128 @@
+{
+ "learn": [
+  "Turn a range forecast into on-chain state: an estimate, an uncertainty and a weighted crowd average.",
+  "Lay out many per-poll and per-user PDAs and a large zero-copy account (`AccountLoader`).",
+  "Understand what floating-point maths on chain costs and where `f32` loses precision.",
+  "Score forecasts with logarithms after a trusted resolver settles the question."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token accounts.",
+  "Basic probability: a forecast of 70% on an event that happens should score better than 50%."
+ ],
+ "know": "If you have used a forecasting site such as Metaculus: people give a probability range, the site shows a weighted community forecast, and when the question resolves everyone is scored with a log rule that rewards confident correct answers and punishes confident wrong ones. Proof of Estimate runs that pipeline on Solana.",
+ "concepts": [
+  {
+   "h": "Accounts for a poll",
+   "body": [
+    "A poll PDA is keyed by a numeric id. Each forecaster gets a `UserEstimate` and a `UserScore` at `[prefix, poll, forecaster]`, and every change to the crowd estimate is logged in a `PollEstimateUpdate` keyed by `poll.num_estimate_updates`. A `ScoringList` per poll holds arrays indexed by 0–100 and is loaded with `AccountLoader`, which reads the account as raw bytes instead of deserialising it, so large arrays fit in the compute and heap budget."
+   ]
+  },
+  {
+   "h": "Estimate, uncertainty and weight",
+   "body": [
+    "`make_estimate(lower, upper)` stores the midpoint as the estimate and `(upper − lower)/100` as uncertainty, takes the poll’s `betting_amount` of POE tokens into an escrow owned by the mint PDA, and weights the forecast by the user’s past score and a recency factor `exp(decay × slots / 100,000)`."
+   ]
+  },
+  {
+   "h": "Resolution and scoring",
+   "body": [
+    "The poll’s `resolver` calls `resolve_poll(result)`, which snapshots the crowd values into the scoring list and records the end slot. `collect_points` then computes log scores: `ln(p) + ln 2` for the probability given to what happened, scaled by time held and by `1 − uncertainty²`, so a narrow range counts for more. `LOGS` is a precomputed table of `ln(k/100)` to avoid repeated logarithms."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/poe/src/`.",
+ "walk": [
+  {
+   "h": "Accounts for one estimate",
+   "path": "programs/poe/src/contexts/make_estimate.rs",
+   "a": 12,
+   "b": 91,
+   "code": "#[derive(Accounts)]\npub struct MakeEstimate<'info> {\n    #[account(mut)]\n    pub forecaster: Signer<'info>,\n    #[account(\n        mut,\n        seeds=[User::SEED_PREFIX.as_bytes(), forecaster.key().as_ref()],\n        bump=user.bump,\n      )]\n    pub user: Box<Account<'info, User>>,\n    #[account(\n      mut,\n      seeds=[Poll::SEED_PREFIX.as_bytes(), &poll.id.to_le_bytes()],\n      bump=poll.bump\n    )]\n    pub poll: Box<Account<'info, Poll>>,\n    #[account(\n      init,\n      payer = forecaster,\n      seeds=[UserEstimate::SEED_PREFIX.as_bytes(), poll.key().as_ref(), forecaster.key().as_ref()],\n      space = UserEstimate::LEN,\n      bump,\n    )]\n    pub user_estimate: Box<Account<'info, UserEstimate>>,\n    // TODO: Instead of init_if_needed, close user_estimate_update accounts when user removes estimate or figure out where to start to count\n    // Maybe use a timestamp instead of counter\n    // #[account(\n    //     init_if_needed,\n    //     payer = forecaster,\n    //     seeds=[UserEstimateUpdate::SEED_PREFIX.as_bytes(), poll.key().as_ref(), forecaster.key().as_ref(), &0u64.to_le_bytes()],\n    //     space= UserEstimateUpdate::LEN,\n    //     bump,\n    // )]\n    // pub user_estimate_update: Box<Account<'info, UserEstimateUpdate>>,\n    #[account(\n        init,\n        payer = forecaster,\n        seeds=[PollEstimateUpdate::SEED_PREFIX.as_bytes(), poll.key().as_ref(), &poll.num_estimate_updates.to_le_bytes()],\n        space= PollEstimateUpdate::LEN,\n        bump,\n    )]\n    pub poll_estimate_update: Box<Account<'info, PollEstimateUpdate>>,\n    #[account(\n        mut,\n        seeds=[ScoringList::SEED_PREFIX.as_bytes(), poll.key().as_ref()],\n        bump\n    )]\n    pub scoring_list: AccountLoader<'info, ScoringList>,\n    #[account(\n        init,\n        payer = forecaster,\n        seeds=[UserScore::SEED_PREFIX.as_bytes(), poll.key().as_ref(), forecaster.key().as_ref()],\n        space = UserScore::LEN,\n        bump,\n      )]\n    pub user_score: Box<Account<'info, UserScore>>,\n    #[account(\n        mut,\n        associated_token::mint = mint,\n        associated_token::authority = forecaster\n    )]\n    pub forecaster_token_account: Box<Account<'info, TokenAccount>>,\n    #[account(\n        seeds = [\"poeken_mint\".as_bytes()],\n        bump,\n        mut\n    )]\n    pub mint: Box<Account<'info, Mint>>,\n    #[account(\n        mut,\n        seeds=[b\"escrow\"],\n        bump,\n        token::mint = mint,\n        token::authority = mint\n    )]\n    pub escrow_account: Box<Account<'info, TokenAccount>>,\n    pub token_program: Program<'info, Token>,\n    pub associated_token_program: Program<'info, AssociatedToken>,\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Stake and weights",
+   "path": "programs/poe/src/contexts/make_estimate.rs",
+   "a": 93,
+   "b": 147,
+   "code": "impl<'info> MakeEstimate<'info> {\n    pub fn init_estimate_account(\n        &mut self,\n        bumps: &MakeEstimateBumps,\n        lower_estimate: u16,\n        upper_estimate: u16,\n        score_weight: f32,\n    ) -> Result<()> {\n        assert!(lower_estimate <= 100);\n        assert!(upper_estimate <= 100);\n        assert!(lower_estimate <= upper_estimate);\n        if self.poll.end_slot.is_some() {\n            return err!(CustomErrorCode::PollClosed);\n        }\n\n        let cpi_accounts = token::Transfer {\n            from: self.forecaster_token_account.to_account_info(),\n            to: self.escrow_account.to_account_info(),\n            authority: self.forecaster.to_account_info(),\n        };\n\n        let cpi_ctx = CpiContext::new(self.token_program.to_account_info(), cpi_accounts);\n\n        token::transfer(cpi_ctx, self.poll.betting_amount)?;\n\n        let current_slot = Clock::get().unwrap().slot;\n        let recency_weight = recency_weight(\n            self.poll.decay_rate,\n            current_slot as f32,\n            self.poll.start_slot as f32,\n        );\n\n        self.user_estimate.set_inner(UserEstimate::new(\n            self.forecaster.key(),\n            self.poll.key(),\n            lower_estimate,\n            upper_estimate,\n            score_weight,\n            recency_weight,\n            self.poll.num_forecasters + 1,\n            bumps.user_estimate,\n        ));\n\n        // self.user_estimate_update.set_inner(UserEstimateUpdate::new(\n        //     self.poll.key(),\n        //     self.forecaster.key(),\n        //     lower_estimate,\n        //     upper_estimate,\n        // ));\n\n        self.user.participation_count += 1;\n\n        msg!(\"Created user estimate account\");\n        Ok(())\n    }"
+  },
+  {
+   "h": "One resolver decides",
+   "path": "programs/poe/src/contexts/resolve_poll.rs",
+   "a": 5,
+   "b": 53,
+   "code": "#[derive(Accounts)]\npub struct ResolvePoll<'info> {\n    #[account(mut)]\n    pub resolver: Signer<'info>,\n    #[account(\n        mut,\n        has_one = resolver,\n        seeds=[Poll::SEED_PREFIX.as_bytes(), &poll.id.to_le_bytes()],\n        bump=poll.bump\n    )]\n    pub poll: Box<Account<'info, Poll>>,\n    #[account(\n        mut,\n        seeds=[ScoringList::SEED_PREFIX.as_bytes(), poll.key().as_ref()],\n        bump\n    )]\n    pub scoring_list: AccountLoader<'info, ScoringList>,\n    pub system_program: Program<'info, System>,\n}\n\nimpl<'info> ResolvePoll<'info> {\n    pub fn resolve_poll(&mut self, result: bool) -> Result<()> {\n        if self.poll.result.is_some() {\n            return err!(CustomErrorCode::PollAlreadyResolved);\n        }\n        let mut scoring_list = self.scoring_list.load_mut()?;\n        let current_slot = Clock::get().unwrap().slot;\n\n        if let Some(collective_estimate) = self.poll.collective_estimate {\n            let ce_f = convert_to_float(collective_estimate);\n            let variance = self.poll.variance.unwrap() / 10000.0;\n\n            // Update score list\n            scoring_list.update(\n                ce_f,\n                variance,\n                current_slot,\n                self.poll.num_forecasters as f32,\n                self.poll.ln_gm_a.unwrap(),\n                self.poll.ln_gm_b.unwrap(),\n            )\n        }\n\n        self.poll.result = Some(result);\n        self.poll.end_slot = Some(current_slot);\n        msg!(\"Resolved poll\");\n        Ok(())\n    }\n}"
+  },
+  {
+   "h": "Log scoring in `f32`",
+   "path": "programs/poe/src/contexts/collect_points.rs",
+   "a": 77,
+   "b": 111,
+   "code": "impl<'info> CollectPoints<'info> {\n    pub fn collect_points(&mut self) -> Result<()> {\n        if self.poll.result.is_none() {\n            return err!(CustomErrorCode::PollNotResolved);\n        }\n        let scoring_list = self.scoring_list.load()?;\n        assert!(self.poll.num_forecasters > 0);\n        assert!(self.poll.num_estimate_updates > 0);\n        assert!(self.poll.accumulated_weights > 0.0);\n\n        let user_estimate = self.user_estimate.get_estimate();\n        let uncertainty =\n            (self.user_estimate.upper_estimate - self.user_estimate.lower_estimate) as f32 / 100.0;\n        let ue_f = convert_to_float(10u32.pow(ESTIMATE_PRECISION as u32) * user_estimate as u32);\n\n        // Update user score\n        let last_poll_slot = self.poll.end_slot.unwrap();\n        let last_user_score_slot = self.user_score.last_slot;\n\n        // Idea to improve score_weight (still need to think about it):\n        // Use ratio of num_forecaster when user made estimation and current num_forecasters\n        // instead of just num_forecasters when user made estimation\n        let score_weight = 0.49\n            * (2.0\n                + (-LN_2 * self.user_estimate.num_forecasters as f32 / 42.0).exp()\n                + 1000.0 / (1000.0 + self.user_estimate.num_forecasters as f32));\n        self.user_score.ln_a += score_weight\n            * (last_poll_slot - last_user_score_slot) as f32\n            * (1.0 - uncertainty * uncertainty)\n            * ((ue_f / 100.0 + EPSILON).ln() + LN_2);\n\n        self.user_score.ln_b += score_weight\n            * (last_poll_slot - last_user_score_slot) as f32\n            * (1.0 - uncertainty * uncertainty)\n            * ((1.0 - ue_f / 100.0 + EPSILON).ln() + LN_2);"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "`f32` cannot count slots.",
+   "body": "Slots are around 4 × 10⁸; an `f32` has 24 bits of precision, so at that size it can only represent every 32nd slot. `current_slot as f32 − start_slot as f32` is off by up to 32 slots. Subtract as integers first, then convert.",
+   "security": true
+  },
+  {
+   "t": "Floats are expensive and fragile.",
+   "body": "SBF has no hardware floating point; each `exp` or `ln` is emulated in software and costs thousands of compute units. Fixed-point integers are cheaper and give exact, reviewable results."
+  },
+  {
+   "t": "Subtraction before validation.",
+   "body": "`make_estimate` computes `upper − lower` before checking `lower ≤ upper`. With `overflow-checks = true` a bad input panics rather than wrapping, but the check should come first and return a named error."
+  },
+  {
+   "t": "`assert!` gives no error code.",
+   "body": "A failed `assert!` aborts the program with a panic and no custom error, so clients cannot tell users what went wrong. Use `require!` with an error variant."
+  },
+  {
+   "t": "Whoever collects keeps the rent.",
+   "body": "`collect_points` closes the forecaster’s `UserScore` to `payer`, and anyone can be the payer. A third party who cranks scoring for you receives that account’s rent.",
+   "security": true
+  },
+  {
+   "t": "A single resolver.",
+   "body": "The poll creator’s chosen `resolver` decides the outcome alone; staked tokens and scores depend on that key’s honesty.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "make a forecast and watch the crowd move",
+  "steps": [
+   "Open [the Proof of Estimate app](/dapps/poe-solana/) on Devnet, connect a wallet and register; the app sends `register_user` and mints starter POE tokens if the lab is configured to.",
+   "Open an active poll and note the collective estimate. Submit a forecast with a range far from it, for example 80–90 when the crowd is near 40.",
+   "Reload and note the new collective estimate and the number of estimate updates.",
+   "In the explorer, open your `make_estimate` transaction. Count the accounts it created and find the POE token transfer to the escrow.",
+   "Look at the compute units consumed by that instruction."
+  ],
+  "expect": [
+   "The crowd estimate moves towards your range, by less than a full average because existing forecasts carry weight.",
+   "The transaction creates three accounts (your estimate, your score and an estimate-update record) and moves `betting_amount` tokens to the escrow.",
+   "Compute use is high for such a small action, mostly from floating-point `exp` and `ln`."
+  ],
+  "stretch": "Using the code above, compute by hand the log term `ln(p) + ln 2` for p = 0.85 and p = 0.15 and explain why the second is negative."
+ },
+ "check": [
+  {
+   "q": "What does `AccountLoader` give the scoring list that `Account` would not?",
+   "a": "Zero-copy access: the account’s bytes are read in place, so large fixed arrays need not be deserialised onto the limited heap and stack."
+  },
+  {
+   "q": "Why is converting slot numbers to `f32` before subtracting a bug?",
+   "a": "At around 4 × 10⁸ an `f32` can only represent multiples of 32, so the difference is rounded; subtracting integers first keeps it exact."
+  },
+  {
+   "q": "What does `1 − uncertainty²` do in the score?",
+   "a": "It scales the score by how narrow the range was: a wide range (high uncertainty) earns or loses less."
+  },
+  {
+   "q": "Who can resolve a poll?",
+   "a": "Only the poll’s `resolver`, enforced by `has_one = resolver`; it is a single trusted key."
+  }
+ ]
+}

@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Escrow SPL tokens in a vault PDA whose authority is itself, seeded from the escrow.",
+  "Walk a task through create, fund, start, submit and confirm.",
+  "Split a payout into a provider share and a 0.5% treasury fee."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "This is a standard freelance milestone escrow: the client deposits, the freelancer starts and submits, the client confirms, and the platform keeps a small fee.",
+ "concepts": [
+  {
+   "h": "Escrow and vault",
+   "body": [
+    "`create_escrow` writes the escrow PDA `[payer, \"escrow\"]` with provider, mint, amount, deadline and a task hash. `fund_escrow` initialises the vault token account `[escrow, \"vault\"]` whose authority is the vault itself and moves the tokens in."
+   ]
+  },
+  {
+   "h": "Confirmation",
+   "body": [
+    "The provider calls `start_work` and `submit_work`. `confirm_completion`, signed by the payer, uses the vault PDA’s seeds and bump to pay 99.5% to the provider and 0.5% to the treasury token account."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating the escrow",
+   "path": "programs/agentescrow/src/lib.rs",
+   "a": 179,
+   "b": 212,
+   "code": "    pub fn create_escrow(\n        ctx: Context<CreateEscrow>,\n        provider: Pubkey,\n        token_mint: Pubkey,\n        amount: u64,\n        deadline: i64,\n        task_hash: [u8; 32],\n    ) -> Result<()> {\n        let escrow = &mut ctx.accounts.escrow;\n\n        escrow.payer = ctx.accounts.payer.key();\n        escrow.provider = provider;\n        escrow.token_mint = token_mint;\n        escrow.amount = amount;\n        escrow.fee_bps = 50; // 0.5% default fee\n        escrow.state = EscrowState::Created;\n        escrow.created_at = Clock::get()?.unix_timestamp;\n        escrow.funded_at = 0;\n        escrow.deadline = deadline;\n        escrow.task_hash = task_hash;\n        escrow.payer_confirmed = false;\n        escrow.provider_submitted = false;\n        escrow.bump = ctx.bumps.escrow;\n\n        emit!(EscrowCreated {\n            escrow: escrow.key(),\n            payer: escrow.payer,\n            provider: escrow.provider,\n            amount: escrow.amount,\n            deadline: escrow.deadline,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Funding the vault",
+   "path": "programs/agentescrow/src/lib.rs",
+   "a": 215,
+   "b": 239,
+   "code": "    pub fn fund_escrow(ctx: Context<FundEscrow>) -> Result<()> {\n        let escrow = &mut ctx.accounts.escrow;\n\n        require!(escrow.state == EscrowState::Created, EscrowError::InvalidState);\n\n        let transfer_amount = escrow.amount;\n        let cpi_accounts = Transfer {\n            from: ctx.accounts.payer_token_account.to_account_info(),\n            to: ctx.accounts.vault.to_account_info(),\n            authority: ctx.accounts.payer.to_account_info(),\n        };\n        let cpi_program = ctx.accounts.token_program.to_account_info();\n        let cpi_ctx = CpiContext::new(cpi_program, cpi_accounts);\n        token::transfer(cpi_ctx, transfer_amount)?;\n\n        escrow.state = EscrowState::Funded;\n        escrow.funded_at = Clock::get()?.unix_timestamp;\n\n        emit!(EscrowFunded {\n            escrow: escrow.key(),\n            amount: escrow.amount,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Confirming",
+   "path": "programs/agentescrow/src/lib.rs",
+   "a": 286,
+   "b": 319,
+   "code": "    pub fn confirm_completion(ctx: Context<ConfirmCompletion>) -> Result<()> {\n        let escrow = &mut ctx.accounts.escrow;\n\n        require!(\n            ctx.accounts.payer.key() == escrow.payer,\n            EscrowError::Unauthorized\n        );\n        require!(\n            escrow.state == EscrowState::PendingReview,\n            EscrowError::InvalidState\n        );\n\n        let escrow_key = escrow.key();\n\n        release_funds_internal(\n            &ctx.accounts.vault.to_account_info(),\n            &ctx.accounts.provider_token_account.to_account_info(),\n            &ctx.accounts.treasury_token_account.to_account_info(),\n            &ctx.accounts.token_program.to_account_info(),\n            escrow,\n            &escrow_key,\n            ctx.bumps.vault,\n        )?;\n\n        escrow.state = EscrowState::Released;\n\n        emit!(EscrowReleased {\n            escrow: escrow_key,\n            provider: escrow.provider,\n            amount: escrow.amount,\n        });\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "One escrow per payer.",
+   "body": "Seeds `[payer, \"escrow\"]` allow a payer only one open escrow at a time."
+  },
+  {
+   "t": "Check the treasury account.",
+   "body": "If the treasury token account is not constrained to a known owner, a payer could direct the fee to themselves.",
+   "security": true
+  },
+  {
+   "t": "Deadlines need an exit.",
+   "body": "A deadline without a refund-after-deadline path leaves funds stuck if the provider disappears.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "escrow and release tokens",
+  "steps": [
+   "Create a devnet mint and tokens. Open [the AgentEscrow console](/dapps/agentescrow/) on Devnet and `create_escrow` naming a second wallet as provider.",
+   "Run `fund_escrow`, then from the provider `start_work` and `submit_work`.",
+   "Run `confirm_completion` as the payer and check both token balances."
+  ],
+  "expect": [
+   "The provider receives 99.5% and the treasury account 0.5% of the amount."
+  ],
+  "stretch": "Create a second escrow from the same payer and explain the error."
+ },
+ "check": [
+  {
+   "q": "Who is the vault’s authority?",
+   "a": "The vault PDA itself, so the program signs with the vault’s seeds."
+  },
+  {
+   "q": "What split does confirmation pay?",
+   "a": "99.5% to the provider and 0.5% to the treasury."
+  },
+  {
+   "q": "Why can a payer not open two escrows at once?",
+   "a": "The escrow PDA is `[payer, \"escrow\"]`, one address per payer."
+  }
+ ]
+}

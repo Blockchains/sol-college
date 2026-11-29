@@ -1,0 +1,120 @@
+{
+ "learn": [
+  "Express a spending mandate for an AI agent as data: validity window, per-mint limits, destination allowlist and an optional co-signer threshold.",
+  "Implement fixed spending periods that roll forward correctly even after long idle gaps.",
+  "Use an `Option<Signer>` for a co-signer that is required only above a threshold.",
+  "Check that revoking a permission leaves the owner a way to recover funds."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.7 (protecting state transitions).",
+  "Lesson 6.15 (LobsterPay) or 7.7 (Agent Fuel) for other agent spending policies.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on): `create_mandate` takes a struct argument."
+ ],
+ "know": "A mandate is what a direct debit or a corporate card policy is in banking: the account holder authorises a payee (here, an agent) to pull money within stated limits for a stated period, a second approval is needed for big amounts, and the holder can cancel. MandateKey writes those terms into one account that the program enforces on every payment.",
+ "concepts": [
+  {
+   "h": "The mandate account",
+   "body": [
+    "`create_mandate` stores, at `[\"mandate\", owner, agent, mandate_id]`, the agent key, an optional co-signer, `valid_from` and `expires_at`, up to eight `TokenLimit`s (mint, per-payment maximum, period maximum, period length, co-sign threshold), up to 32 allowed destination owners or `allow_any_destination`, and an `intent_hash` describing what the mandate is for."
+   ]
+  },
+  {
+   "h": "Rolling periods",
+   "body": [
+    "Each limit keeps `period_start` and `spent_in_period`. When a payment arrives after one or more full periods, `period_start` advances by a whole number of periods and spending resets, so windows stay aligned to the creation time however long the agent was idle."
+   ]
+  },
+  {
+   "h": "Paying from a PDA-owned vault",
+   "body": [
+    "Tokens sit in a token account whose authority is the mandate PDA. `pay` checks revocation, the time window, the mint’s limit, the destination, per-payment and period caps, and, if `amount >= cosign_threshold`, that the configured co-signer signed. Only then does it sign `transfer_checked` with the mandate’s seeds."
+   ]
+  }
+ ],
+ "walk_intro": "Everything is in `programs/mandatekey/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Validating the terms",
+   "path": "programs/mandatekey/src/lib.rs",
+   "a": 21,
+   "b": 60,
+   "code": "    pub fn create_mandate(ctx: Context<CreateMandate>, args: CreateMandateArgs) -> Result<()> {\n        require!(args.expires_at > args.valid_from, MandateError::InvalidWindow);\n        require!(args.token_limits.len() <= MAX_TOKEN_LIMITS, MandateError::TooManyLimits);\n        require!(\n            args.destination_allowlist.len() <= MAX_DESTINATIONS,\n            MandateError::TooManyDestinations\n        );\n        for l in &args.token_limits {\n            require!(l.period_secs > 0, MandateError::InvalidPeriod);\n            require!(l.per_payment_max <= l.period_max, MandateError::InvalidLimit);\n        }\n\n        let now = Clock::get()?.unix_timestamp;\n        let m = &mut ctx.accounts.mandate;\n        m.version = 1;\n        m.owner = ctx.accounts.owner.key();\n        m.agent = args.agent;\n        m.mandate_id = args.mandate_id;\n        m.cosigner = args.cosigner;\n        m.valid_from = args.valid_from;\n        m.expires_at = args.expires_at;\n        m.revoked = false;\n        m.intent_hash = args.intent_hash;\n        m.token_limits = args\n            .token_limits\n            .into_iter()\n            .map(|l| TokenLimit {\n                mint: l.mint,\n                per_payment_max: l.per_payment_max,\n                period_max: l.period_max,\n                period_secs: l.period_secs,\n                period_start: now,\n                spent_in_period: 0,\n                cosign_threshold: l.cosign_threshold,\n            })\n            .collect();\n        m.destination_allowlist = args.destination_allowlist;\n        m.allow_any_destination = args.allow_any_destination;\n        m.payment_count = 0;\n        m.bump = ctx.bumps.mandate;"
+  },
+  {
+   "h": "Every check before paying",
+   "path": "programs/mandatekey/src/lib.rs",
+   "a": 73,
+   "b": 153,
+   "code": "    pub fn pay(ctx: Context<Pay>, amount: u64, memo: Vec<u8>) -> Result<()> {\n        require!(memo.len() <= MAX_MEMO_LEN, MandateError::MemoTooLong);\n        let now = Clock::get()?.unix_timestamp;\n        let mint_key = ctx.accounts.mint.key();\n        let recipient_owner = ctx.accounts.recipient.owner;\n        let cosigned = ctx.accounts.cosigner.is_some();\n\n        let m = &mut ctx.accounts.mandate;\n        // 1. not revoked\n        require!(!m.revoked, MandateError::Revoked);\n        // 2. inside validity window\n        require!(now >= m.valid_from && now < m.expires_at, MandateError::OutsideWindow);\n        // 3. mint is listed\n        let idx = m\n            .token_limits\n            .iter()\n            .position(|l| l.mint == mint_key)\n            .ok_or(MandateError::MintNotAllowed)?;\n        // 4. destination allowed\n        require!(\n            m.allow_any_destination || m.destination_allowlist.contains(&recipient_owner),\n            MandateError::DestinationNotAllowed\n        );\n\n        let cosigner_cfg = m.cosigner;\n        let limit = &mut m.token_limits[idx];\n        // 5. period roll-over\n        let elapsed = now.checked_sub(limit.period_start).ok_or(MandateError::Overflow)?;\n        if elapsed >= limit.period_secs as i64 {\n            let periods = elapsed / limit.period_secs as i64;\n            limit.period_start = limit\n                .period_start\n                .checked_add(periods * limit.period_secs as i64)\n                .ok_or(MandateError::Overflow)?;\n            limit.spent_in_period = 0;\n        }\n        // 6. per-payment cap\n        require!(amount > 0 && amount <= limit.per_payment_max, MandateError::PerPaymentExceeded);\n        // 7. period cap\n        let new_spent = limit\n            .spent_in_period\n            .checked_add(amount)\n            .ok_or(MandateError::Overflow)?;\n        require!(new_spent <= limit.period_max, MandateError::PeriodExceeded);\n        // 8. co-signer above threshold\n        if amount >= limit.cosign_threshold {\n            let expected = cosigner_cfg.ok_or(MandateError::CosignerRequired)?;\n            let signer = ctx\n                .accounts\n                .cosigner\n                .as_ref()\n                .ok_or(MandateError::CosignerRequired)?;\n            require_keys_eq!(signer.key(), expected, MandateError::CosignerRequired);\n        }\n        // 9. vault balance\n        require!(ctx.accounts.vault.amount >= amount, MandateError::InsufficientFunds);\n\n        limit.spent_in_period = new_spent;\n        m.payment_count = m.payment_count.checked_add(1).ok_or(MandateError::Overflow)?;\n        let payment_count = m.payment_count;\n\n        let owner = m.owner;\n        let agent = m.agent;\n        let id_bytes = m.mandate_id.to_le_bytes();\n        let bump = [m.bump];\n        let seeds: &[&[u8]] = &[b\"mandate\", owner.as_ref(), agent.as_ref(), &id_bytes, &bump];\n\n        transfer_checked(\n            CpiContext::new_with_signer(\n                ctx.accounts.token_program.to_account_info(),\n                TransferChecked {\n                    from: ctx.accounts.vault.to_account_info(),\n                    mint: ctx.accounts.mint.to_account_info(),\n                    to: ctx.accounts.recipient.to_account_info(),\n                    authority: ctx.accounts.mandate.to_account_info(),\n                },\n                &[seeds],\n            ),\n            amount,\n            ctx.accounts.mint.decimals,\n        )?;"
+  },
+  {
+   "h": "Accounts for a payment",
+   "path": "programs/mandatekey/src/lib.rs",
+   "a": 253,
+   "b": 276,
+   "code": "pub struct Pay<'info> {\n    pub agent: Signer<'info>,\n    pub cosigner: Option<Signer<'info>>,\n    #[account(mut, has_one = agent)]\n    pub mandate: Account<'info, Mandate>,\n    pub mint: InterfaceAccount<'info, Mint>,\n    #[account(\n        mut,\n        token::mint = mint,\n        token::authority = mandate,\n        token::token_program = token_program\n    )]\n    pub vault: InterfaceAccount<'info, TokenAccount>,\n    #[account(mut, token::mint = mint, token::token_program = token_program)]\n    pub recipient: InterfaceAccount<'info, TokenAccount>,\n    pub token_program: Interface<'info, TokenInterface>,\n}\n\n#[derive(Accounts)]\npub struct OwnerOnly<'info> {\n    pub owner: Signer<'info>,\n    #[account(mut, has_one = owner)]\n    pub mandate: Account<'info, Mandate>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Revoking locks the funds.",
+   "body": "After `revoke`, `pay` always fails and there is no withdraw instruction, so tokens in the vault, whose authority is the mandate PDA, can never move again. Add an owner-only `withdraw` that works on revoked or expired mandates.",
+   "security": true
+  },
+  {
+   "t": "Boundary bursts.",
+   "body": "Fixed periods allow `period_max` at the end of one period and again at the start of the next, so twice the limit can move in a few seconds. Use a sliding window if that matters.",
+   "security": true
+  },
+  {
+   "t": "Co-sign threshold extremes.",
+   "body": "A threshold of 0 requires the co-signer for every payment; `u64::MAX` means never. Choose the value deliberately and show it in the client."
+  },
+  {
+   "t": "`allow_any_destination` overrides the list.",
+   "body": "With the flag set the allowlist is ignored. Keep it false for agents that only pay known services.",
+   "security": true
+  },
+  {
+   "t": "The intent hash is not enforced.",
+   "body": "`intent_hash` is stored and emitted but never checked by `pay`; it documents purpose for auditors, not the program."
+  }
+ ],
+ "exercise": {
+  "h": "create a mandate and trip each limit",
+  "intro": [
+   "Use the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) with slug `mandatekey` and program `89goH4n3UbsGopMNHGSVoEFc5GKfmn4tSH5jjyvkY1ft`. You need three file wallets (owner, agent, co-signer) and a devnet mint."
+  ],
+  "steps": [
+   "As the owner, call `createMandate` with your agent and co-signer, a window from now to one hour ahead, one limit for your mint (per payment 5, period 8, period 3600 seconds, co-sign threshold 4) and your own wallet as the only destination.",
+   "Create a token account owned by the mandate PDA (`spl-token create-account <MINT> --owner <MANDATE>`) and send it 20 tokens.",
+   "As the agent, `pay` 3 tokens to your token account with `cosigner: null`. Then pay 4 without the co-signer, then 4 with it.",
+   "Pay 2 more, with the co-signer.",
+   "Revoke as the owner and try a 1-token payment."
+  ],
+  "expect": [
+   "3 tokens succeeds. 4 without the co-signer fails with `CosignerRequired`; with it, it succeeds.",
+   "The next 2 fails with `PeriodExceeded` (3 + 4 + 2 > 8).",
+   "After revocation every payment fails with `Revoked`, and the remaining 13 tokens cannot be withdrawn."
+  ],
+  "stretch": "Sketch the accounts and checks for an owner-only `withdraw` that empties the vault once the mandate is revoked or expired."
+ },
+ "check": [
+  {
+   "q": "When is the co-signer’s signature required?",
+   "a": "When the payment amount is at least that mint’s `cosign_threshold`; the signer must equal the mandate’s configured co-signer."
+  },
+  {
+   "q": "How does `pay` handle a payment after three idle periods?",
+   "a": "It computes how many whole periods have passed, advances `period_start` by that many periods and resets `spent_in_period` to 0."
+  },
+  {
+   "q": "Why does the destination check use `recipient.owner`?",
+   "a": "The allowlist holds wallet addresses, and a token account’s `owner` field is the wallet that controls it; checking it allows any token account of that wallet for the mint."
+  },
+  {
+   "q": "What happens to the vault after `revoke`?",
+   "a": "Its tokens are stuck: only `pay` can move them, and `pay` rejects revoked mandates."
+  }
+ ]
+}

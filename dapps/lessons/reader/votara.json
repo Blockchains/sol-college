@@ -1,0 +1,89 @@
+{
+ "learn": [
+  "Use a vote-record PDA per voter and proposal to prevent double voting.",
+  "Finalise with a quorum and an approval threshold."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions)."
+ ],
+ "know": "A shareholder meeting: votes are weighted by shares held, a minimum turnout is needed, and a motion passes if the yes share reaches the threshold.",
+ "concepts": [
+  {
+   "h": "DAO and voters",
+   "body": [
+    "A DAO account holds voting period, quorum and approval threshold. Voters gain power by `stake_tokens` or `buy_tokens`; any voter can create proposals."
+   ]
+  },
+  {
+   "h": "Votes and finalisation",
+   "body": [
+    "Each vote creates a vote record for (voter, proposal), so a second vote fails. After the period the DAO authority finalises: under quorum is rejected, otherwise yes/(yes+no) against the threshold decides."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a proposal",
+   "path": "votara/programs/votara/src/lib.rs",
+   "a": 108,
+   "b": 177,
+   "code": "    pub fn create_proposal(\n        ctx: Context<CreateProposal>,\n        proposal_id: u64,\n        title: String,\n        description: String,\n        proposal_type: ProposalType,\n        treasury_amount: u64,\n        quadratic_enabled: bool,\n        token_gated: bool,\n        minimum_tokens_required: u64,\n    ) -> Result<()> {\n        let dao = &mut ctx.accounts.dao;\n        let config = &ctx.accounts.config;\n        let voter = &mut ctx.accounts.voter;\n        let proposal = &mut ctx.accounts.proposal;\n        let analytics = &mut ctx.accounts.analytics;\n        let clock = Clock::get()?;\n\n        require!(\n            title.len() <= config.max_title_length as usize,\n            VotaraError::TitleTooLong\n        );\n        require!(\n            description.len() <= config.max_description_length as usize,\n            VotaraError::DescriptionTooLong\n        );\n\n        proposal.id = proposal_id;\n        proposal.creator = ctx.accounts.creator.key();\n        proposal.title = title.clone();\n        proposal.description = description;\n        proposal.proposal_type = proposal_type;\n        proposal.yes_votes = 0;\n        proposal.no_votes = 0;\n        proposal.abstain_votes = 0;\n        proposal.unique_voters = 0;\n        proposal.quorum_reached = false;\n        proposal.status = ProposalStatus::Active;\n        proposal.start_time = clock.unix_timestamp;\n        proposal.end_time = clock.unix_timestamp + config.voting_period;\n        proposal.execution_time = clock.unix_timestamp + config.voting_period + config.timelock_period;\n        proposal.treasury_amount = treasury_amount;\n        proposal.quadratic_enabled = quadratic_enabled;\n        proposal.token_gated = token_gated;\n        proposal.minimum_tokens_required = minimum_tokens_required;\n        proposal.winner_wallet = None;\n        proposal.created_at = clock.unix_timestamp;\n        proposal.bump = ctx.bumps.proposal;\n\n        if voter.authority == Pubkey::default() {\n            voter.authority = ctx.accounts.creator.key();\n            voter.registered_at = clock.unix_timestamp;\n            voter.bump = ctx.bumps.voter;\n        }\n\n        require!(\n            !voter.is_banned,\n            VotaraError::Unauthorized\n        );\n        require!(\n            voter.tokens_staked >= dao.minimum_tokens_to_propose,\n            VotaraError::InsufficientTokens\n        );\n\n        analytics.proposal = proposal.key();\n        analytics.live_yes_votes = 0;\n        analytics.live_no_votes = 0;\n        analytics.live_abstain_votes = 0;\n        analytics.active_viewers = 0;\n        analytics.last_vote_timestamp = clock.unix_timestamp;"
+  },
+  {
+   "h": "Casting a vote",
+   "path": "votara/programs/votara/src/lib.rs",
+   "a": 288,
+   "b": 357,
+   "code": "    pub fn cast_vote(ctx: Context<CastVote>, vote: VoteType) -> Result<()> {\n        let dao = &mut ctx.accounts.dao;\n        let proposal = &mut ctx.accounts.proposal;\n        let voter = &mut ctx.accounts.voter;\n        let vote_record = &mut ctx.accounts.vote_record;\n        let analytics = &mut ctx.accounts.analytics;\n        let clock = Clock::get()?;\n\n        require!(\n            clock.unix_timestamp < proposal.end_time,\n            VotaraError::ProposalClosed\n        );\n\n        if proposal.token_gated {\n            require!(\n                voter.tokens_staked >= proposal.minimum_tokens_required,\n                VotaraError::InsufficientTokens\n            );\n        }\n\n        let power = voter.voting_power;\n\n        match vote {\n            VoteType::Yes => {\n                proposal.yes_votes = proposal.yes_votes.checked_add(power).ok_or(VotaraError::Overflow)?;\n                analytics.live_yes_votes = analytics.live_yes_votes.checked_add(power).ok_or(VotaraError::Overflow)?;\n            }\n            VoteType::No => {\n                proposal.no_votes = proposal.no_votes.checked_add(power).ok_or(VotaraError::Overflow)?;\n                analytics.live_no_votes = analytics.live_no_votes.checked_add(power).ok_or(VotaraError::Overflow)?;\n            }\n            VoteType::Abstain => {\n                proposal.abstain_votes = proposal.abstain_votes.checked_add(power).ok_or(VotaraError::Overflow)?;\n                analytics.live_abstain_votes = analytics.live_abstain_votes.checked_add(power).ok_or(VotaraError::Overflow)?;\n            }\n        }\n\n        proposal.unique_voters = proposal.unique_voters.checked_add(1).ok_or(VotaraError::Overflow)?;\n        dao.total_votes = dao.total_votes.checked_add(1).ok_or(VotaraError::Overflow)?;\n\n        voter.total_votes_cast = voter.total_votes_cast.checked_add(1).ok_or(VotaraError::Overflow)?;\n        voter.last_vote_timestamp = clock.unix_timestamp;\n\n        vote_record.proposal = proposal.key();\n        vote_record.voter = voter.key();\n        vote_record.vote = vote.clone();\n        vote_record.voting_power_used = power;\n        vote_record.quadratic_cost = 0;\n        vote_record.delegated_vote = false;\n        vote_record.transaction_signature = String::new();\n        vote_record.created_at = clock.unix_timestamp;\n        vote_record.bump = ctx.bumps.vote_record;\n\n        analytics.last_vote_timestamp = clock.unix_timestamp;\n        analytics.realtime_sync_nonce = analytics.realtime_sync_nonce.checked_add(1).ok_or(VotaraError::Overflow)?;\n\n        emit!(VoteCastEvent {\n            proposal: proposal.key(),\n            voter: voter.key(),\n            vote_type: match vote {\n                VoteType::Yes => 0,\n                VoteType::No => 1,\n                VoteType::Abstain => 2,\n            },\n            voting_power: power,\n            timestamp: clock.unix_timestamp,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Finalising",
+   "path": "votara/programs/votara/src/lib.rs",
+   "a": 228,
+   "b": 282,
+   "code": "    pub fn finalize_proposal(ctx: Context<FinalizeProposal>) -> Result<()> {\n        let config = &ctx.accounts.config;\n        let proposal = &mut ctx.accounts.proposal;\n        let clock = Clock::get()?;\n\n        require!(\n            clock.unix_timestamp >= proposal.end_time,\n            VotaraError::VotingPeriodNotEnded\n        );\n\n        let total_votes = proposal\n            .yes_votes\n            .checked_add(proposal.no_votes)\n            .and_then(|v| v.checked_add(proposal.abstain_votes))\n            .ok_or(VotaraError::Overflow)?;\n\n        let quorum_met = if total_votes == 0 {\n            false\n        } else {\n            // quorum is % of unique voters relative to total DAO voters — simplified check here\n            proposal.unique_voters >= config.quorum_percentage as u64\n        };\n\n        proposal.quorum_reached = quorum_met;\n\n        if !quorum_met {\n            proposal.status = ProposalStatus::Rejected;\n        } else {\n            let approval = if total_votes == 0 {\n                0u64\n            } else {\n                proposal\n                    .yes_votes\n                    .checked_mul(100)\n                    .ok_or(VotaraError::Overflow)?\n                    / total_votes\n            };\n\n            proposal.status = if approval >= config.approval_threshold as u64 {\n                ProposalStatus::Passed\n            } else {\n                ProposalStatus::Rejected\n            };\n        }\n\n        emit!(ProposalFinalizedEvent {\n            proposal: proposal.key(),\n            passed: proposal.status == ProposalStatus::Passed,\n            yes_votes: proposal.yes_votes,\n            no_votes: proposal.no_votes,\n            timestamp: clock.unix_timestamp,\n        });\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Power bought late.",
+   "body": "If voting power can be bought during a vote, outcomes can be bought too; snapshot power at proposal creation.",
+   "security": true
+  },
+  {
+   "t": "Authority-only finalise.",
+   "body": "Only the authority finalises, so it could delay forever.",
+   "security": true
+  },
+  {
+   "t": "Abstentions.",
+   "body": "Quorum and threshold treat missing votes differently; document it."
+  }
+ ],
+ "exercise": {
+  "h": "propose and vote",
+  "steps": [
+   "Open [the Votara app](/dapps/votara/) on Devnet and get voting power with `stake_tokens`.",
+   "Create a proposal and vote yes; vote again.",
+   "After the period, check status once finalised."
+  ],
+  "expect": [
+   "The second vote fails because the vote record exists."
+  ],
+  "stretch": "Compute the outcome for 40 yes, 20 no, quorum 50, threshold 60%."
+ },
+ "check": [
+  {
+   "q": "How is double voting prevented?",
+   "a": "A vote-record PDA per voter and proposal."
+  },
+  {
+   "q": "What happens under quorum?",
+   "a": "The proposal is rejected."
+  },
+  {
+   "q": "Who finalises?",
+   "a": "The DAO authority."
+  }
+ ]
+}

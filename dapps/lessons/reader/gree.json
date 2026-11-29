@@ -1,0 +1,111 @@
+{
+ "learn": [
+  "Mint a one-of-one NFT in one instruction: create a 0-decimal mint, mint 1 token, then CPI into Metaplex Token Metadata.",
+  "Validate another program’s PDAs with `seeds::program`.",
+  "Know what `create_master_edition_v3` does to the mint authority and what `max_supply` means.",
+  "Sign with a freshly generated mint keypair from the client."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.3 (instructions and programs).",
+  "Lesson 2.6 (Gifter escrow) for SPL token accounts.",
+  "A Devnet wallet with about 0.03 SOL."
+ ],
+ "know": "An NFT on Solana is not a special token type. It is an ordinary SPL mint with 0 decimals and supply 1, plus two accounts owned by the Metaplex Token Metadata program: a metadata account (name, symbol, URI) and a master edition account that proves the supply is fixed. Think of it as a regular database row plus a notarised certificate saying “only one of these exists”.",
+ "concepts": [
+  {
+   "h": "Three steps, one transaction",
+   "body": [
+    "Anchor’s `init` creates the mint (0 decimals, the signer as mint and freeze authority) and `init_if_needed` creates the signer’s associated token account. The handler then mints exactly 1 token, calls `create_metadata_accounts_v3` and finally `create_master_edition_v3`. If any CPI fails, the whole transaction reverts, so there is never a half-made NFT."
+   ]
+  },
+  {
+   "h": "Accounts owned by another program",
+   "body": [
+    "The metadata PDA is `[\"metadata\", metadata_program, mint]` and the edition is the same plus `\"edition\"`, both derived under the Token Metadata program’s id. `seeds::program = token_metadata_program.key()` tells Anchor to derive them under that program rather than this one, so the client cannot pass a wrong address. They stay `UncheckedAccount` because Metaplex creates and owns them during the CPI."
+   ]
+  },
+  {
+   "h": "The master edition locks the mint",
+   "body": [
+    "Creating the master edition transfers the mint’s mint and freeze authority to the edition PDA, so nobody can mint a second token afterwards. Its `max_supply` controls printed copies: `Some(0)` means none, while `None` means unlimited prints may be made from it."
+   ]
+  }
+ ],
+ "walk_intro": "The program is `anchor/programs/gree/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Mint, metadata, master edition",
+   "path": "anchor/programs/gree/src/lib.rs",
+   "a": 19,
+   "b": 78,
+   "after": [
+    "`create_master_edition_v3(cpi_context, None)` passes `None` as `max_supply`, so the update authority could later print unlimited editions. A true one-of-one should pass `Some(0)`."
+   ],
+   "code": "    pub fn init_nft(\n        ctx: Context<InitNFT>,\n        name: String,\n        symbol: String,\n        uri: String,\n    ) -> Result<()> {\n        // Mint NFT with minimized variable scope\n        {\n            let cpi_accounts = MintTo {\n                mint: ctx.accounts.mint.to_account_info(),\n                to: ctx.accounts.associated_token_account.to_account_info(),\n                authority: ctx.accounts.signer.to_account_info(),\n            };\n            let cpi_context = CpiContext::new(ctx.accounts.token_program.to_account_info(), cpi_accounts);\n            mint_to(cpi_context, 1)?;\n        }\n\n        // Create metadata with minimized data structure scope\n        let data_v2 = DataV2 {\n            name,\n            symbol,\n            uri,\n            seller_fee_basis_points: 0,\n            creators: None,\n            collection: None,\n            uses: None,\n        };\n        {\n            let cpi_accounts = CreateMetadataAccountsV3 {\n                metadata: ctx.accounts.metadata_account.to_account_info(),\n                mint: ctx.accounts.mint.to_account_info(),\n                mint_authority: ctx.accounts.signer.to_account_info(),\n                update_authority: ctx.accounts.signer.to_account_info(),\n                payer: ctx.accounts.signer.to_account_info(),\n                system_program: ctx.accounts.system_program.to_account_info(),\n                rent: ctx.accounts.rent.to_account_info(),\n            };\n            let cpi_context = CpiContext::new(ctx.accounts.token_metadata_program.to_account_info(), cpi_accounts);\n            create_metadata_accounts_v3(cpi_context, data_v2, false, true, None)?;\n        }\n\n        // Create master edition with minimized context creation\n        {\n            let cpi_accounts = CreateMasterEditionV3 {\n                edition: ctx.accounts.master_edition_account.to_account_info(),\n                mint: ctx.accounts.mint.to_account_info(),\n                update_authority: ctx.accounts.signer.to_account_info(),\n                mint_authority: ctx.accounts.signer.to_account_info(),\n                payer: ctx.accounts.signer.to_account_info(),\n                metadata: ctx.accounts.metadata_account.to_account_info(),\n                token_program: ctx.accounts.token_program.to_account_info(),\n                system_program: ctx.accounts.system_program.to_account_info(),\n                rent: ctx.accounts.rent.to_account_info(),\n            };\n            let cpi_context = CpiContext::new(ctx.accounts.token_metadata_program.to_account_info(), cpi_accounts);\n            create_master_edition_v3(cpi_context, None)?;\n        }\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Accounts, including Metaplex PDAs",
+   "path": "anchor/programs/gree/src/lib.rs",
+   "a": 81,
+   "b": 133,
+   "code": "#[derive(Accounts)]\npub struct InitNFT<'info> {\n    /// CHECK:\n    #[account(mut, signer)]\n    pub signer: AccountInfo<'info>,\n    #[account(\n        init,\n        payer = signer,\n        mint::decimals = 0,\n        mint::authority = signer.key(),\n        mint::freeze_authority = signer.key(),\n    )]\n    pub mint: Account<'info, Mint>,\n    pub token_program: Program<'info, Token>,\n    pub associated_token_program: Program<'info, AssociatedToken>,\n    pub token_metadata_program: Program<'info, Metadata>,\n    pub system_program: Program<'info, System>,\n    pub rent: Sysvar<'info, Rent>,\n    #[account(\n        init_if_needed,\n        payer = signer,\n        associated_token::mint = mint,\n        associated_token::authority = signer\n    )]\n    pub associated_token_account: Account<'info, TokenAccount>,\n\n    /// CHECK:\n    #[account(\n        mut,\n        seeds = [\n            b\"metadata\".as_ref(),\n            token_metadata_program.key().as_ref(),\n            mint.key().as_ref(),\n        ],\n        bump,\n        seeds::program = token_metadata_program.key()\n    )]\n    pub metadata_account: UncheckedAccount<'info>,\n\n    /// CHECK:\n    #[account(\n        mut,\n        seeds = [\n            b\"metadata\".as_ref(),\n            token_metadata_program.key().as_ref(),\n            mint.key().as_ref(),\n            b\"edition\".as_ref(),\n        ],\n        bump,\n        seeds::program = token_metadata_program.key()\n    )]\n    pub master_edition_account: UncheckedAccount<'info>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "`max_supply: None` is unlimited prints.",
+   "body": "Collectors read a master edition as “fixed supply”, but with no maximum the update authority can still print numbered editions. Pass `Some(0)` for a one-of-one.",
+   "security": true
+  },
+  {
+   "t": "Mutable metadata.",
+   "body": "`is_mutable` is `true`, so the signer (update authority) can later change the name and URI, including pointing the image elsewhere. Set it to false, or tell buyers.",
+   "security": true
+  },
+  {
+   "t": "The mint must sign.",
+   "body": "Because the mint is created with `init` and no seeds, it needs a new keypair that signs the transaction. Forgetting to add it to the signers gives a missing-signature error."
+  },
+  {
+   "t": "Off-chain URI.",
+   "body": "The URI points at JSON and an image hosted elsewhere; if that host disappears the NFT shows nothing. Use content-addressed storage such as Arweave or IPFS."
+  },
+  {
+   "t": "`AccountInfo` with `signer`.",
+   "body": "`#[account(mut, signer)] pub signer: AccountInfo` works, but `Signer<'info>` says the same thing in the type and is the idiomatic choice."
+  }
+ ],
+ "exercise": {
+  "h": "mint an NFT and inspect its authorities",
+  "steps": [
+   "Open [the Gree app](/dapps/gree/) on Devnet, connect a wallet and press **Run program** to mint an NFT.",
+   "Open the transaction in the explorer and list its inner instructions: create account, initialise mint, create associated token account, mint to, then the Token Metadata calls.",
+   "Open the new mint. Note its supply, decimals, mint authority and freeze authority.",
+   "Derive the master edition PDA with `PublicKey.findProgramAddressSync([Buffer.from('metadata'), TOKEN_METADATA_ID.toBuffer(), mint.toBuffer(), Buffer.from('edition')], TOKEN_METADATA_ID)` and compare it with the mint authority.",
+   "Run `spl-token mint <MINT> 1 --url devnet` from the wallet that created it."
+  ],
+  "expect": [
+   "Supply 1, decimals 0, and both authorities equal the master edition PDA, not your wallet.",
+   "`spl-token mint` fails because your wallet is no longer the mint authority."
+  ],
+  "stretch": "Read the master edition account’s `maxSupply` in the explorer and explain what `null` allows."
+ },
+ "check": [
+  {
+   "q": "What makes a token an NFT here?",
+   "a": "A mint with 0 decimals and supply 1, plus Metaplex metadata and a master edition that takes over the mint authority so no more can be minted."
+  },
+  {
+   "q": "Why does the metadata account need `seeds::program`?",
+   "a": "It is a PDA of the Token Metadata program, not of Gree; `seeds::program` makes Anchor derive and check the address under that program id."
+  },
+  {
+   "q": "What does `max_supply: None` allow?",
+   "a": "Unlimited printed editions from the master edition; `Some(0)` would allow none."
+  },
+  {
+   "q": "Why must the client sign with the mint keypair?",
+   "a": "The mint is a new non-PDA account created with `init`; creating an account at a keypair address requires that keypair’s signature."
+  }
+ ]
+}

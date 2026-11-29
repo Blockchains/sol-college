@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Separate the multisig config account from the vault PDAs that hold funds.",
+  "Run a proposal through approvals to execution with member permissions.",
+  "Understand why config changes invalidate older transactions."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 8.1 (AgenC) for multisig-gated initialisation."
+ ],
+ "know": "A company bank account needing two of three directors to sign cheques. The list of directors lives in one place; the money lives in separate accounts the company controls.",
+ "concepts": [
+  {
+   "h": "Multisig and vaults",
+   "body": [
+    "The multisig is `[\"multisig\", create_key]` with members, permissions (propose, vote, execute) and threshold. Funds live in vault PDAs `[\"multisig\", multisig, \"vault\", index]`, which sign the wrapped instructions on execution."
+   ]
+  },
+  {
+   "h": "Transactions and proposals",
+   "body": [
+    "Config transactions change members or threshold; vault transactions wrap any instructions. Proposals collect approvals, rejections or cancellations; once the threshold is met, a member with Execute permission executes. Config changes invalidate prior transactions so stale proposals cannot run under new rules."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Permission checks",
+   "path": "programs/squads_multisig_program/src/state/multisig.rs",
+   "a": 212,
+   "b": 217,
+   "code": "    pub fn member_has_permission(&self, member_pubkey: Pubkey, permission: Permission) -> bool {\n        match self.is_member(member_pubkey) {\n            Some(index) => self.members[index].permissions.has(permission),\n            _ => false,\n        }\n    }"
+  },
+  {
+   "h": "Invalidating stale transactions",
+   "path": "programs/squads_multisig_program/src/state/multisig.rs",
+   "a": 200,
+   "b": 202,
+   "code": "    pub fn invalidate_prior_transactions(&mut self) {\n        self.stale_transaction_index = self.transaction_index;\n    }"
+  },
+  {
+   "h": "Multisig invariants",
+   "path": "programs/squads_multisig_program/src/state/batch.rs",
+   "a": 34,
+   "b": 39,
+   "code": "    pub fn invariant(&self) -> Result<()> {\n        // Just a sanity check.\n        require_gte!(self.size, self.executed_transaction_index);\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Threshold equals members.",
+   "body": "A threshold equal to member count means losing one key locks the vault.",
+   "security": true
+  },
+  {
+   "t": "Execute permission.",
+   "body": "Execution is separate from approval; ensure some member can execute."
+  },
+  {
+   "t": "Review what you sign.",
+   "body": "A vault transaction can do anything the vault can; approvers must decode the inner instructions.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "create a 2-of-2 and execute",
+  "steps": [
+   "Open [the Squads app](/dapps/squads-v4/) on Devnet and create a multisig with two of your wallets, threshold 2.",
+   "Fund vault index 0, propose a 0.01 SOL transfer, approve from one member and try executing.",
+   "Approve from the second and execute."
+  ],
+  "expect": [
+   "Execution fails with one approval and succeeds with two."
+  ],
+  "stretch": "Change the threshold through a config transaction and see an older proposal become stale."
+ },
+ "check": [
+  {
+   "q": "Where are funds held?",
+   "a": "In vault PDAs, not the multisig account."
+  },
+  {
+   "q": "Who can execute?",
+   "a": "A member with Execute permission once the threshold is met."
+  },
+  {
+   "q": "Why invalidate prior transactions?",
+   "a": "So proposals made under old membership or threshold cannot execute."
+  }
+ ]
+}

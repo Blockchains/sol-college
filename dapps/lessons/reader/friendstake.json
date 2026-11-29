@@ -1,0 +1,77 @@
+{
+ "learn": [
+  "Hold two stakes in a system-owned vault PDA and settle by a judge.",
+  "Cancel or decline before the bet is matched.",
+  "Seed a PDA with a description string."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 5.10 (Guild Protocol) for system-owned vaults."
+ ],
+ "know": "A friendly wager with a referee: you and a friend put money in an envelope held by a third friend, who decides who won.",
+ "concepts": [
+  {
+   "h": "Bets",
+   "body": [
+    "The maker opens `[\"bet\", maker, opponent, judge, description]` and puts the stake in `[\"vault\", bet]`, a system-owned PDA. Before the opponent matches, the maker can cancel or the opponent decline, refunding the stake."
+   ]
+  },
+  {
+   "h": "Settlement",
+   "body": [
+    "Once both stakes are in, only the judge settles: maker wins, taker wins, or refund both. The vault signs outgoing transfers with its seeds."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Making a bet",
+   "path": "programs/peer-to-peer-betting/src/instructions/make.rs",
+   "a": 42,
+   "b": 53,
+   "code": "    pub fn create_bet(&mut self, description: String, amount: u64, bumps: &MakeBumps) -> Result<()> {\n        self.bet.maker = self.maker.key();\n        self.bet.opponent = self.opponent.key();\n        self.bet.judge = self.judge.key();\n        self.bet.amount = amount;\n        self.bet.description = description;\n        self.bet.players_deposited = false;\n        self.bet.bump = bumps.bet;\n        self.bet.vault_bump = bumps.vault;\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Description as a seed.",
+   "body": "Descriptions over 32 bytes cannot be seeds; hash them."
+  },
+  {
+   "t": "The judge decides.",
+   "body": "A judge colluding with one party takes both stakes.",
+   "security": true
+  },
+  {
+   "t": "No deadline.",
+   "body": "Without a timeout, a judge who never settles locks both stakes.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "make, match and settle",
+  "steps": [
+   "Open [the Friendstake app](/dapps/friendstake/) on Devnet and make a 0.01 SOL bet naming a second wallet as opponent and a third as judge.",
+   "Match it from the opponent, then try to settle from the maker.",
+   "Settle from the judge."
+  ],
+  "expect": [
+   "The maker cannot settle; the judge’s settlement pays the winner both stakes."
+  ],
+  "stretch": "Add a timeout refund path on paper."
+ },
+ "check": [
+  {
+   "q": "Where are stakes held?",
+   "a": "In the system-owned `[\"vault\", bet]` PDA."
+  },
+  {
+   "q": "Who can settle?",
+   "a": "Only the judge."
+  },
+  {
+   "q": "What can happen before matching?",
+   "a": "The maker can cancel or the opponent decline, refunding the stake."
+  }
+ ]
+}

@@ -1,0 +1,76 @@
+{
+ "learn": [
+  "Write a Solana program without Anchor using Pinocchio: manual instruction dispatch, account checks and serialisation.",
+  "Create a program-owned PDA and debit it directly on release.",
+  "Notice the rent left behind when an account is not closed."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Comfort reading Rust without Anchor’s macros."
+ ],
+ "know": "If Anchor is a web framework, Pinocchio is writing against the raw HTTP server: every byte of the request and every check is yours. The escrow is simple; the lesson is what Anchor normally does for you.",
+ "concepts": [
+  {
+   "h": "Manual dispatch",
+   "body": [
+    "The entrypoint reads the first byte of instruction data: 0 is `create_escrow`, 1 is `release`. There are no discriminators, IDL or automatic account validation; the program checks signers, owners and PDA addresses itself."
+   ]
+  },
+  {
+   "h": "Create and release",
+   "body": [
+    "`create_escrow` creates a program-owned PDA at `[\"escrow\", buyer, seller, seed]` (seed as a little-endian u64) and transfers the amount in. `release`, signed by the buyer, debits that account directly and credits the seller. The rent-exempt balance stays in the PDA because the account is not closed."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "The entrypoint",
+   "path": "src/lib_v2.rs",
+   "a": 30,
+   "b": 49,
+   "code": "fn process_instruction(\n    program_id: &Pubkey,\n    accounts: &[AccountInfo],\n    instruction_data: &[u8],\n) -> ProgramResult {\n    let (discriminator, data) = instruction_data\n        .split_first()\n        .ok_or(ProgramError::InvalidInstructionData)?;\n\n    match *discriminator {\n        IX_CREATE_ESCROW => CreateEscrowV2::process(program_id, accounts, data),\n        IX_MARK_DELIVERED => MarkDelivered::process(accounts),\n        IX_ACCEPT_DELIVERY => AcceptDelivery::process(accounts),\n        IX_RELEASE => ReleaseV2::process(accounts),\n        IX_REFUND => RefundV2::process(accounts),\n        IX_DISPUTE => Dispute::process(accounts),\n        IX_ARBITRATE => Arbitrate::process(accounts, data),\n        _ => Err(ProgramError::InvalidInstructionData),\n    }\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Every check is manual.",
+   "body": "Missing a signer or owner check in a non-Anchor program is easy; list each account’s required properties and test each one failing.",
+   "security": true
+  },
+  {
+   "t": "Rent left behind.",
+   "body": "Release moves only the amount; the PDA keeps its rent forever unless a close path is added."
+  },
+  {
+   "t": "No IDL.",
+   "body": "Clients must build instruction bytes by hand, so layouts must be documented and versioned."
+  }
+ ],
+ "exercise": {
+  "h": "create and release a Pinocchio escrow",
+  "steps": [
+   "Open [the Pact escrow console](/dapps/pact-escrow/) on Devnet and create an escrow with a seller address and 0.01 SOL.",
+   "Release it from the buyer wallet.",
+   "Open the escrow account in the explorer."
+  ],
+  "expect": [
+   "The seller receives 0.01 SOL; the escrow account still exists and holds its rent-exempt balance."
+  ],
+  "stretch": "Write the byte layout of a `create_escrow` instruction from the source."
+ },
+ "check": [
+  {
+   "q": "How does the program know which instruction to run?",
+   "a": "From the first byte of the instruction data."
+  },
+  {
+   "q": "Why can `release` change the escrow’s lamports directly?",
+   "a": "The PDA is owned by the program."
+  },
+  {
+   "q": "What remains in the PDA after release?",
+   "a": "Its rent-exempt balance, because it is not closed."
+  }
+ ]
+}

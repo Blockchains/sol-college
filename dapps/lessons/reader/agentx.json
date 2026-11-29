@@ -1,0 +1,123 @@
+{
+ "learn": [
+  "Register several agents per owner with `[\"agent\", owner, agent_id]` and record oracle-signed task results.",
+  "Credit rewards as a number on chain and pay them later from a vault owned by a registry PDA.",
+  "Check every token account in a payout: vault mint, vault authority and recipient.",
+  "Recognise the trust placed in a single oracle key."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 2.6 (Gifter escrow) for PDA-signed token transfers.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) for instructions whose agent PDA uses its own `agent_id`."
+ ],
+ "know": "Think of a freelancing platform where a trusted reviewer marks each job done and credits the freelancer’s balance, and the freelancer withdraws the balance later. AgentX does this for AI agents: the registry authority acts as the oracle that credits tasks, and a PDA pays out AGX tokens on claim.",
+ "concepts": [
+  {
+   "h": "Registry, agents and tasks",
+   "body": [
+    "A singleton `[\"registry\"]` records the authority, the AGX mint and counters. `register_agent` creates `[\"agent\", owner, agent_id]`, so one owner can run many agents. `execute_task` creates `[\"task\", agent, task_nonce]` with a result hash, a summary and a reward amount, and may only be signed by `registry.authority`."
+   ]
+  },
+  {
+   "h": "Credit now, pay later",
+   "body": [
+    "A successful task adds `reward_lamports` to `agent.total_rewards`; nothing is transferred yet. `claim_reward` zeroes the balance and transfers that many tokens from `reward_vault` with the registry PDA as signer. Zeroing before the transfer is the safe order, and if the transfer fails the whole instruction reverts anyway."
+   ]
+  },
+  {
+   "h": "What the token program checks",
+   "body": [
+    "The token program checks that the registry PDA is the vault’s authority and that source and destination have the same mint. It does not know which mint the protocol intended; that check belongs in the program."
+   ]
+  }
+ ],
+ "walk_intro": "Everything is in `programs/agentx/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Accounts for registry, agent and task",
+   "path": "programs/agentx/src/lib.rs",
+   "a": 146,
+   "b": 226,
+   "code": "pub struct InitializeRegistry<'info> {\n    #[account(\n        init,\n        payer = authority,\n        space = 8 + 32 + 8 + 8 + 32 + 1,\n        seeds = [b\"registry\"],\n        bump\n    )]\n    pub registry: Account<'info, RegistryAccount>,\n\n    /// CHECK: AGX mint is recorded for later claim_reward; not validated beyond being a pubkey.\n    pub agx_mint: AccountInfo<'info>,\n\n    #[account(mut)]\n    pub authority: Signer<'info>,\n\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\n#[instruction(agent_id: [u8; 8], name: String, model: String)]\npub struct RegisterAgent<'info> {\n    #[account(\n        init,\n        payer = owner,\n        space = AGENT_ACCOUNT_SIZE,\n        seeds = [b\"agent\", owner.key().as_ref(), &agent_id],\n        bump\n    )]\n    pub agent_account: Account<'info, AgentAccount>,\n\n    #[account(\n        mut,\n        seeds = [b\"registry\"],\n        bump,\n        constraint = !registry.registration_paused @ AgentXError::RegistrationPaused\n    )]\n    pub registry: Account<'info, RegistryAccount>,\n\n    #[account(mut)]\n    pub owner: Signer<'info>,\n\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\n#[instruction(task_nonce: u64)]\npub struct ExecuteTask<'info> {\n    #[account(\n        init,\n        payer = oracle,\n        space = 8 + 32 + 8 + 8 + 32 + MAX_TASK_RESULT_LEN + 8 + 1 + 64,\n        seeds = [b\"task\", agent_account.key().as_ref(), &task_nonce.to_le_bytes()],\n        bump\n    )]\n    pub task_account: Account<'info, TaskAccount>,\n\n    #[account(\n        mut,\n        seeds = [b\"agent\", agent_account.owner.as_ref(), &agent_account.agent_id],\n        bump,\n        constraint = agent_account.status == AgentStatus::Active @ AgentXError::AgentNotActive\n    )]\n    pub agent_account: Account<'info, AgentAccount>,\n\n    #[account(\n        mut,\n        seeds = [b\"registry\"],\n        bump\n    )]\n    pub registry: Account<'info, RegistryAccount>,\n\n    /// Oracle must be the protocol-designated oracle signer\n    #[account(\n        mut,\n        constraint = oracle.key() == registry.authority @ AgentXError::Unauthorized\n    )]\n    pub oracle: Signer<'info>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Recording a result",
+   "path": "programs/agentx/src/lib.rs",
+   "a": 349,
+   "b": 394,
+   "code": "    pub fn execute_task(\n        ctx: Context<ExecuteTask>,\n        task_nonce: u64,\n        result_hash: [u8; 32],\n        result_summary: String,\n        reward_lamports: u64,\n        success: bool,\n    ) -> Result<()> {\n        require!(\n            result_summary.len() <= MAX_TASK_RESULT_LEN,\n            AgentXError::ResultTooLong\n        );\n\n        let clock = Clock::get()?;\n        let task = &mut ctx.accounts.task_account;\n        let agent = &mut ctx.accounts.agent_account;\n        let registry = &mut ctx.accounts.registry;\n\n        task.agent = agent.key();\n        task.task_nonce = task_nonce;\n        task.submitted_at = clock.unix_timestamp;\n        task.result_hash = result_hash;\n        task.result_summary = result_summary;\n        task.reward_lamports = reward_lamports;\n        task.verified = success;\n\n        agent.updated_at = clock.unix_timestamp;\n        registry.total_tasks = registry.total_tasks.checked_add(1).unwrap();\n\n        if success {\n            agent.tasks_completed = agent.tasks_completed.checked_add(1).unwrap();\n            agent.total_rewards = agent.total_rewards.checked_add(reward_lamports).unwrap();\n        } else {\n            agent.tasks_failed = agent.tasks_failed.checked_add(1).unwrap();\n        }\n\n        emit!(TaskExecutedEvent {\n            agent: agent.key(),\n            task_nonce,\n            success,\n            reward_lamports,\n            timestamp: clock.unix_timestamp,\n        });\n\n        msg!(\"AgentX: task {} executed, success={}\", task_nonce, success);\n        Ok(())"
+  },
+  {
+   "h": "Claiming rewards",
+   "path": "programs/agentx/src/lib.rs",
+   "a": 241,
+   "b": 265,
+   "code": "#[derive(Accounts)]\npub struct ClaimReward<'info> {\n    #[account(\n        mut,\n        seeds = [b\"agent\", owner.key().as_ref(), &agent_account.agent_id],\n        bump,\n        has_one = owner @ AgentXError::Unauthorized\n    )]\n    pub agent_account: Account<'info, AgentAccount>,\n\n    #[account(mut)]\n    pub reward_vault: Account<'info, TokenAccount>,\n\n    #[account(mut)]\n    pub owner_token_account: Account<'info, TokenAccount>,\n\n    #[account(\n        seeds = [b\"registry\"],\n        bump\n    )]\n    pub registry: Account<'info, RegistryAccount>,\n\n    pub owner: Signer<'info>,\n    pub token_program: Program<'info, Token>,\n}"
+  },
+  {
+   "h": "The payout",
+   "path": "programs/agentx/src/lib.rs",
+   "a": 420,
+   "b": 446,
+   "code": "    pub fn claim_reward(ctx: Context<ClaimReward>) -> Result<()> {\n        let agent = &mut ctx.accounts.agent_account;\n        let amount = agent.total_rewards;\n\n        require!(amount > 0, AgentXError::NoRewardsToClaim);\n\n        // Reset before transfer to prevent re-entrancy\n        agent.total_rewards = 0;\n\n        let cpi_accounts = Transfer {\n            from: ctx.accounts.reward_vault.to_account_info(),\n            to: ctx.accounts.owner_token_account.to_account_info(),\n            authority: ctx.accounts.registry.to_account_info(),\n        };\n        let seeds = &[b\"registry\".as_ref(), &[ctx.bumps.registry]];\n        let signer_seeds = &[&seeds[..]];\n        let cpi_ctx = CpiContext::new_with_signer(\n            ctx.accounts.token_program.to_account_info(),\n            cpi_accounts,\n            signer_seeds,\n        );\n        token::transfer(cpi_ctx, amount)?;\n\n        emit!(RewardClaimedEvent {\n            owner: ctx.accounts.owner.key(),\n            amount,\n        });"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Unconstrained vault mint.",
+   "body": "`reward_vault` is any token account the registry PDA controls, and `agx_mint` is never checked. If the registry PDA ever holds tokens of another mint, an owner can claim their AGX balance in that mint. Add `token::mint = registry.agx_mint` to both token accounts.",
+   "security": true
+  },
+  {
+   "t": "One key decides every reward.",
+   "body": "`execute_task` trusts `registry.authority` for the result and the reward amount. A compromised key can credit unlimited rewards to any agent.",
+   "security": true
+  },
+  {
+   "t": "First caller owns the registry.",
+   "body": "`initialize_registry` (a lab patch, since upstream shipped none) takes any signer as authority. Gate it on the upgrade authority as in Lesson 7.9 (Equxi).",
+   "security": true
+  },
+  {
+   "t": "`unwrap()` on counters.",
+   "body": "Overflowing counters panic without a named error; use `ok_or(AgentXError::…)?`."
+  },
+  {
+   "t": "Summaries are capped in bytes.",
+   "body": "`result_summary.len()` counts bytes, so a 256-byte cap is fewer characters for non-ASCII text."
+  }
+ ],
+ "exercise": {
+  "h": "register an agent and try the oracle’s job",
+  "steps": [
+   "Open [the AgentX console](/dapps/agentx/) on Devnet and run `register_agent` with `agent_id` `[1,2,3,4,5,6,7,8]`, a name and a model. List **AgentAccount** accounts and find yours with `totalRewards` 0.",
+   "Using the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) (slug `agentx`, program `7cnrBzeFJVWR54PXadfDzE9ZWy975TaCTfBTGVL5wi5K`), register an agent from your file wallet the same way.",
+   "Call `executeTask(new BN(1), hash, 'done', new BN(1000), true)` signed by your wallet as `oracle`.",
+   "Call `claimReward()` for your agent with any token account as `rewardVault` and `ownerTokenAccount`.",
+   "Fetch the **RegistryAccount** and note `authority` and `agxMint`."
+  ],
+  "expect": [
+   "`executeTask` fails with `Unauthorized`: only the registry authority may act as the oracle.",
+   "`claimReward` fails with `NoRewardsToClaim` because nothing has been credited."
+  ],
+  "stretch": "Write the account constraints that tie `reward_vault` and `owner_token_account` to the AGX mint and the claiming owner."
+ },
+ "check": [
+  {
+   "q": "Why can one owner register several agents?",
+   "a": "The agent PDA includes an 8-byte `agent_id` chosen at registration, so each id gives a different address."
+  },
+  {
+   "q": "Who decides whether a task succeeded and what it pays?",
+   "a": "The registry authority, which must sign `execute_task` as the oracle."
+  },
+  {
+   "q": "Why does `claim_reward` set `total_rewards` to 0 before the transfer?",
+   "a": "So the state reflects the payout regardless of what the CPI does; if the transfer fails the instruction reverts, restoring the balance."
+  },
+  {
+   "q": "Which check is missing on `reward_vault`?",
+   "a": "Its mint is not compared with the registry’s AGX mint."
+  }
+ ]
+}

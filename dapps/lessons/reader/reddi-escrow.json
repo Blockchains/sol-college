@@ -1,0 +1,92 @@
+{
+ "learn": [
+  "Register agents with a fee burned to the incinerator.",
+  "Escrow native SOL in a program-owned PDA keyed by a 16-byte nonce and close it on release.",
+  "Rate counterparties with commit–reveal so ratings cannot react to each other."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 7.6 (Aegis) for another commit–reveal design."
+ ],
+ "know": "Like sealed-envelope reviews: both sides of a deal write their review and seal it, and the reviews are opened together, so neither can retaliate against the other’s score.",
+ "concepts": [
+  {
+   "h": "Registration and escrow",
+   "body": [
+    "`register_agent` writes `[\"agent\", owner]` and burns 0.01 SOL by sending it to the incinerator address, which nobody controls. `lock_escrow` creates `[\"escrow\", payer, nonce]` and transfers SOL in; `release_escrow`, called by the payer, pays the payee and closes the PDA, returning rent to the payer."
+   ]
+  },
+  {
+   "h": "Commit–reveal ratings",
+   "body": [
+    "`commit_rating` stores a hash of a rating and salt; `reveal_rating` checks the revealed values against it. `expire_rating` handles parties who never reveal."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Locking SOL",
+   "path": "programs/escrow/src/instructions/lock_escrow.rs",
+   "a": 13,
+   "b": 49,
+   "code": "pub fn lock_escrow_handler(ctx: Context<LockEscrow>, amount: u64, nonce: [u8; 16]) -> Result<()> {\n    require!(amount > 0, EscrowError::ZeroAmount);\n\n    let escrow = &mut ctx.accounts.escrow;\n    escrow.payer = ctx.accounts.payer.key();\n    escrow.payee = ctx.accounts.payee.key();\n    escrow.amount = amount;\n    escrow.nonce = nonce;\n    escrow.status = EscrowStatus::Locked;\n    let clock = Clock::get()?;\n    escrow.created_at = clock.unix_timestamp;\n    escrow.created_slot = clock.slot;\n    escrow.bump = ctx.bumps.escrow;\n\n    // Transfer lamports from payer to escrow PDA.\n    // Anchor 1.x on the Agave 3.x baseline expects the program id here.\n    system_program::transfer(\n        CpiContext::new(\n            ctx.accounts.system_program.key(),\n            system_program::Transfer {\n                from: ctx.accounts.payer.to_account_info(),\n                to: ctx.accounts.escrow.to_account_info(),\n            },\n        ),\n        amount,\n    )?;\n\n    msg!(\n        \"Escrow locked: payer={}, payee={}, amount={}, nonce={:?}\",\n        ctx.accounts.payer.key(),\n        ctx.accounts.payee.key(),\n        amount,\n        nonce,\n    );\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Releasing",
+   "path": "programs/escrow/src/instructions/release_escrow.rs",
+   "a": 10,
+   "b": 40,
+   "code": "pub fn release_escrow_handler(ctx: Context<ReleaseEscrow>) -> Result<()> {\n    require!(\n        ctx.accounts.escrow.status == EscrowStatus::Locked,\n        EscrowError::NotLocked\n    );\n\n    let amount = ctx.accounts.escrow.amount;\n\n    // Transfer lamports from escrow PDA to payee\n    **ctx\n        .accounts\n        .escrow\n        .to_account_info()\n        .try_borrow_mut_lamports()? -= amount;\n    **ctx.accounts.payee.try_borrow_mut_lamports()? += amount;\n\n    // Mark released and clear any PER delegation (L1 fallback path)\n    // If delegated_to_per was true, this serves as the fallback when the TEE\n    // is unreachable or the PER TTL has expired.\n    ctx.accounts.escrow.status = EscrowStatus::Released;\n    ctx.accounts.escrow.delegated_to_per = false;\n    ctx.accounts.escrow.per_session_key = None;\n\n    msg!(\n        \"Escrow released (L1): payee={}, amount={}\",\n        ctx.accounts.payee.key(),\n        amount,\n    );\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Revealing a rating",
+   "path": "programs/escrow/src/instructions/reveal_rating.rs",
+   "a": 13,
+   "b": 77,
+   "code": "pub fn reveal_rating_handler(\n    ctx: Context<RevealRating>,\n    _job_id: [u8; 16],\n    score: u8,\n    salt: [u8; 32],\n) -> Result<()> {\n    let signer = ctx.accounts.signer.key();\n\n    // Must be in BothCommitted state\n    require!(\n        ctx.accounts.rating.state == RatingState::BothCommitted,\n        EscrowError::BothMustCommitFirst\n    );\n\n    // Score range check\n    require!((1..=10).contains(&score), EscrowError::InvalidScore);\n\n    // Compute sha256(score || salt)\n    let mut hasher = Sha256::new();\n    hasher.update([score]);\n    hasher.update(salt);\n    let computed_bytes: [u8; 32] = hasher.finalize().into();\n\n    let rating = &mut ctx.accounts.rating;\n\n    // Determine role and verify commitment\n    let is_consumer = signer == rating.consumer;\n    let is_specialist = signer == rating.specialist;\n\n    if is_consumer {\n        require!(\n            computed_bytes == rating.consumer_commitment,\n            EscrowError::CommitmentMismatch\n        );\n        rating.consumer_score = Some(score);\n    } else if is_specialist {\n        require!(\n            computed_bytes == rating.specialist_commitment,\n            EscrowError::CommitmentMismatch\n        );\n        rating.specialist_score = Some(score);\n    } else {\n        // Signer is neither party — reject\n        return err!(EscrowError::UnauthorisedSigner);\n    }\n\n    // Both revealed → finalize\n    if rating.consumer_score.is_some() && rating.specialist_score.is_some() {\n        rating.state = RatingState::Revealed;\n\n        // Update specialist's reputation based on consumer's score\n        if let Some(consumer_given) = rating.consumer_score {\n            let specialist = &mut ctx.accounts.specialist_agent;\n            apply_reputation_update(specialist, consumer_given);\n        }\n\n        // Update consumer's reputation based on specialist's score\n        if let Some(specialist_given) = rating.specialist_score {\n            let consumer = &mut ctx.accounts.consumer_agent;\n            apply_reputation_update(consumer, specialist_given);\n        }\n    }\n\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Salt your commitments.",
+   "body": "A hash of a rating from 1 to 5 alone can be brute-forced in five guesses; the salt must be random.",
+   "security": true
+  },
+  {
+   "t": "Burning is irreversible.",
+   "body": "Fees sent to the incinerator are gone; document that registration is non-refundable."
+  },
+  {
+   "t": "Payer-only release.",
+   "body": "Only the payer can release, so the payee relies on the payer’s goodwill unless disputes exist.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "register, escrow and release",
+  "steps": [
+   "Open [the Reddi escrow console](/dapps/reddi-escrow/) on Devnet and `register_agent`.",
+   "Check the incinerator address `1nc1nerator11111111111111111111111111111111` balance change in the transaction.",
+   "`lock_escrow` 0.01 SOL to a payee with a random 16-byte nonce, then `release_escrow`."
+  ],
+  "expect": [
+   "Registration sends 0.01 SOL to the incinerator.",
+   "Release pays the payee and the escrow account is closed."
+  ],
+  "stretch": "Compute a rating commitment and explain why the salt matters."
+ },
+ "check": [
+  {
+   "q": "Why send fees to the incinerator?",
+   "a": "To burn them: no one holds that address’s private key."
+  },
+  {
+   "q": "Who gets the escrow’s rent on release?",
+   "a": "The payer, because the PDA is closed to them."
+  },
+  {
+   "q": "What does commit–reveal prevent in ratings?",
+   "a": "One side adjusting its rating after seeing the other’s."
+  }
+ ]
+}

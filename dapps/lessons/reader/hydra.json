@@ -1,0 +1,89 @@
+{
+ "learn": [
+  "Model an agent hierarchy with depth and parent links, each agent at `[\"agent\", wallet]`.",
+  "Record earnings and pass a share up to the parent.",
+  "Restrict root registration to the registry authority."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions)."
+ ],
+ "know": "Hydra is an organisation chart with a revenue-sharing rule: the founder registers root agents, agents spawn children, and part of what a child earns flows up to its parent.",
+ "concepts": [
+  {
+   "h": "Registry and roots",
+   "body": [
+    "`initialize` writes `[\"registry\"]`. Only the registry authority may `register_root_agent`, which writes `[\"agent\", wallet]` at depth 0 with no parent; names are at most 32 bytes and specialisations 64."
+   ]
+  },
+  {
+   "h": "Children and earnings",
+   "body": [
+    "`spawn_child` creates an agent one level deeper with its parent recorded. `record_earning` and `distribute_to_parent` move a child’s share up the tree."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Registering a root",
+   "path": "programs/hydra/src/lib.rs",
+   "a": 29,
+   "b": 64,
+   "code": "    pub fn register_root_agent(\n        ctx: Context<RegisterRootAgent>,\n        name: String,\n        specialization: String,\n    ) -> Result<()> {\n        require!(name.len() <= MAX_NAME_LEN, HydraError::NameTooLong);\n        require!(specialization.len() <= MAX_SPEC_LEN, HydraError::SpecTooLong);\n\n        let agent = &mut ctx.accounts.agent;\n        agent.wallet = ctx.accounts.wallet.key();\n        agent.parent = Pubkey::default();\n        agent.name = name;\n        agent.specialization = specialization;\n        agent.total_earned = 0;\n        agent.total_distributed_to_parent = 0;\n        agent.children_count = 0;\n        agent.depth = 0;\n        agent.revenue_share_bps = 0;\n        agent.is_active = true;\n        agent.created_at = Clock::get()?.unix_timestamp;\n        agent.bump = ctx.bumps.agent;\n\n        let registry = &mut ctx.accounts.registry;\n        registry.total_agents = registry.total_agents.checked_add(1).unwrap();\n\n        emit!(AgentRegistered {\n            agent: agent.key(),\n            wallet: agent.wallet,\n            parent: Pubkey::default(),\n            name: agent.name.clone(),\n            specialization: agent.specialization.clone(),\n            depth: 0,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Spawning a child",
+   "path": "programs/hydra/src/lib.rs",
+   "a": 67,
+   "b": 113,
+   "code": "    pub fn spawn_child(\n        ctx: Context<SpawnChild>,\n        name: String,\n        specialization: String,\n        revenue_share_bps: u16,\n    ) -> Result<()> {\n        require!(name.len() <= MAX_NAME_LEN, HydraError::NameTooLong);\n        require!(specialization.len() <= MAX_SPEC_LEN, HydraError::SpecTooLong);\n        require!(revenue_share_bps <= 10_000, HydraError::InvalidRevenueShare);\n\n        let parent = &ctx.accounts.parent_agent;\n        require!(parent.is_active, HydraError::AgentInactive);\n        require!(parent.depth < MAX_DEPTH, HydraError::MaxDepthReached);\n\n        let child = &mut ctx.accounts.child_agent;\n        child.wallet = ctx.accounts.child_wallet.key();\n        child.parent = ctx.accounts.parent_agent.key();\n        child.name = name.clone();\n        child.specialization = specialization.clone();\n        child.total_earned = 0;\n        child.total_distributed_to_parent = 0;\n        child.children_count = 0;\n        child.depth = parent.depth.checked_add(1).unwrap();\n        child.revenue_share_bps = revenue_share_bps;\n        child.is_active = true;\n        child.created_at = Clock::get()?.unix_timestamp;\n        child.bump = ctx.bumps.child_agent;\n\n        let parent_agent = &mut ctx.accounts.parent_agent;\n        parent_agent.children_count = parent_agent.children_count.checked_add(1).unwrap();\n\n        let registry = &mut ctx.accounts.registry;\n        registry.total_agents = registry.total_agents.checked_add(1).unwrap();\n        registry.total_spawns = registry.total_spawns.checked_add(1).unwrap();\n\n        emit!(AgentSpawned {\n            child: child.key(),\n            parent: ctx.accounts.parent_agent.key(),\n            child_wallet: child.wallet,\n            name,\n            specialization,\n            depth: child.depth,\n            revenue_share_bps,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Paying the parent",
+   "path": "programs/hydra/src/lib.rs",
+   "a": 137,
+   "b": 170,
+   "code": "    pub fn distribute_to_parent(ctx: Context<DistributeToParent>, amount: u64) -> Result<()> {\n        require!(amount > 0, HydraError::ZeroAmount);\n\n        let child = &ctx.accounts.child_agent;\n        require!(child.is_active, HydraError::AgentInactive);\n        require!(child.parent != Pubkey::default(), HydraError::NoParentAgent);\n\n        // SOL transfer from child wallet to parent wallet\n        system_program::transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                system_program::Transfer {\n                    from: ctx.accounts.child_wallet.to_account_info(),\n                    to: ctx.accounts.parent_wallet.to_account_info(),\n                },\n            ),\n            amount,\n        )?;\n\n        let child_mut = &mut ctx.accounts.child_agent;\n        child_mut.total_distributed_to_parent = child_mut\n            .total_distributed_to_parent\n            .checked_add(amount)\n            .unwrap();\n\n        emit!(RevenueDistributed {\n            child: child_mut.key(),\n            parent: ctx.accounts.parent_agent.key(),\n            amount,\n            total_distributed: child_mut.total_distributed_to_parent,\n        });\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Who records earnings?",
+   "body": "If `record_earning` trusts its caller, earnings are just numbers anyone can raise. Tie them to real transfers.",
+   "security": true
+  },
+  {
+   "t": "Depth limits.",
+   "body": "Unbounded depth makes distribution up the tree unbounded in compute; cap depth."
+  },
+  {
+   "t": "One agent per wallet.",
+   "body": "Seeds by wallet mean a wallet cannot hold two positions in the tree."
+  }
+ ],
+ "exercise": {
+  "h": "read the tree and try a root registration",
+  "steps": [
+   "Open [the Hydra console](/dapps/hydra/) on Devnet and list **Agent** accounts; note depth and parent fields.",
+   "Run `register_root_agent` from your wallet.",
+   "Read the registry’s authority."
+  ],
+  "expect": [
+   "Your root registration fails because you are not the registry authority."
+  ],
+  "stretch": "Sketch the accounts `spawn_child` needs and which signature authorises it."
+ },
+ "check": [
+  {
+   "q": "Who can register a root agent?",
+   "a": "Only the registry authority."
+  },
+  {
+   "q": "What are an agent’s seeds?",
+   "a": "`[\"agent\", wallet]`."
+  },
+  {
+   "q": "What is a root agent’s depth?",
+   "a": "0, with no parent."
+  }
+ ]
+}

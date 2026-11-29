@@ -1,0 +1,128 @@
+{
+ "learn": [
+  "Store a grid as one small account per cell, addressed by a PDA seeded with its coordinates.",
+  "Load the whole board with `program.account.pixel.all()` and keep it fresh with Anchor events.",
+  "Calculate what one account per cell costs in rent.",
+  "Tell rules the program enforces from rules only the website enforces."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.6 (application state).",
+  "A Devnet wallet with about 0.01 SOL."
+ ],
+ "know": "Picture a shared spreadsheet where every cell is its own row in a database, keyed by `(x, y)`. Reading the sheet means selecting all rows; changing a colour means updating one row; and anyone holding the URL can edit. Picassol is that, on a 200 × 200 canvas.",
+ "concepts": [
+  {
+   "h": "One account per pixel",
+   "body": [
+    "`create_pixel` creates a `Pixel` at `[\"pixel\", [x, y]]`: two coordinate bytes as one seed. The account is 14 bytes (8 discriminator + 2 position + 3 colour + 1 bump), so its rent-exempt deposit is (14 + 128) × 6,960 = 988,320 lamports, roughly 0.001 SOL, paid by whoever creates it. A full canvas would be 40,000 accounts and about 39.5 SOL of rent."
+   ]
+  },
+  {
+   "h": "Anyone can recolour",
+   "body": [
+    "`update_pixel` takes only the pixel account; there is no signer in its account list. The seeds constraint proves the account is a genuine pixel, but anyone can change any pixel’s colour, which is the game’s design."
+   ]
+  },
+  {
+   "h": "Reading and live updates",
+   "body": [
+    "The frontend calls `program.account.pixel.all()`, which is `getProgramAccounts` filtered by the `Pixel` discriminator, then indexes results by `y × 200 + x`. Each instruction emits `PixelChanged`; `program.addEventListener` subscribes to the program’s logs and refetches the changed pixel."
+   ]
+  }
+ ],
+ "walk_intro": "The program is in `Picassol/programs/picassol/src/lib.rs`; the app is in `frontend/components/`.",
+ "walk": [
+  {
+   "h": "Coordinates as seeds",
+   "path": "Picassol/programs/picassol/src/lib.rs",
+   "a": 102,
+   "b": 126,
+   "code": "#[derive(Accounts)]\n#[instruction(pos_x: u8, pos_y: u8)]\npub struct CreatePixel<'info> {\n    #[account(\n        init,\n        payer = user,\n        space = Pixel::LEN,\n        seeds = [b\"pixel\".as_ref(), [pos_x, pos_y].as_ref()],\n        bump\n    )]\n    pub pixel: Account<'info, Pixel>,\n    #[account(mut)]\n    pub user: Signer<'info>,\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\npub struct UpdatePixel<'info> {\n    #[account(\n        mut,\n        seeds = [b\"pixel\".as_ref(), [pixel.pos_x, pixel.pos_y].as_ref()],\n        bump = pixel.bump,\n    )]\n    pub pixel: Account<'info, Pixel>,\n}"
+  },
+  {
+   "h": "Creating a pixel",
+   "path": "Picassol/programs/picassol/src/lib.rs",
+   "a": 14,
+   "b": 62,
+   "after": [
+    "The colour checks compare a `u8` with 0 and 255, so they can never fail; the type already bounds the value. Only the coordinate checks do anything."
+   ],
+   "code": "    pub fn create_pixel(\n        ctx: Context<CreatePixel>,\n        pos_x: u8,\n        pos_y: u8,\n        init_col_r: u8,\n        init_col_g: u8,\n        init_col_b: u8,\n    ) -> Result<()> {\n        // Validation\n        if pos_x < MIN_POS || pos_x > MAX_POS {\n            return Err(error!(ErrorCode::InvalidXCoordinate));\n        }\n\n        if pos_y < MIN_POS || pos_y > MAX_POS {\n            return Err(error!(ErrorCode::InvalidYCoordinate));\n        }\n\n        if init_col_r < MIN_COL || init_col_r > MAX_COL {\n            return Err(error!(ErrorCode::InvalidRColor));\n        }\n\n        if init_col_b < MIN_COL || init_col_b > MAX_COL {\n            return Err(error!(ErrorCode::InvalidBColor));\n        }\n\n        if init_col_g < MIN_COL || init_col_g > MAX_COL {\n            return Err(error!(ErrorCode::InvalidGColor));\n        }\n\n        // Set values\n        let pixel = &mut ctx.accounts.pixel;\n        pixel.pos_x = pos_x;\n        pixel.pos_y = pos_y;\n        pixel.col_r = init_col_r;\n        pixel.col_g = init_col_g;\n        pixel.col_b = init_col_b;\n        pixel.bump = *ctx.bumps.get(\"pixel\").unwrap();\n\n        // Emit event\n        emit!(PixelChanged {\n            pos_x,\n            pos_y,\n            col_r: init_col_r,\n            col_g: init_col_g,\n            col_b: init_col_b,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Loading the canvas and listening for changes",
+   "path": "frontend/components/Canvas.tsx",
+   "a": 28,
+   "b": 80,
+   "code": "  const fetchPixels = async () => {\n    if (program) {\n      const pixels = await program.account.pixel.all();\n      console.log(\"got the pixels!\", pixels);\n      setFetchedPixels(pixels.map((p) => p.account));\n    }\n  };\n\n  useEffect(() => {\n    fetchPixels();\n  }, [program]);\n\n  const pixelsMap = useMemo(() => {\n    const map: { [id: number]: PixelAccount } = {};\n    fetchedPixels.forEach((p) => {\n      const id = p.posY * 200 + p.posX;\n      map[id] = p;\n    });\n    return map;\n  }, [fetchedPixels]);\n\n  const getPixelAddress = (posX: number, posY: number) => {\n    const [pixelPublicKey] = PublicKey.findProgramAddressSync(\n      [Buffer.from(\"pixel\"), Buffer.from([posX, posY])],\n      program.programId\n    );\n    return pixelPublicKey;\n  };\n\n  useEffect(() => {\n    if (!program) return;\n\n    const listener = program.addEventListener(\n      \"PixelChanged\",\n      async (event, _slot, _sig) => {\n        const e = event as PixelChangedEvent;\n\n        const pixelAddress = await getPixelAddress(e.posX, e.posY);\n        const updatedPixelAccount = await program.account.pixel.fetch(\n          pixelAddress\n        );\n\n        setFetchedPixels((pixels) => {\n          const newPixels = [...pixels];\n          const index = newPixels.findIndex(\n            (p) => p.posX === e.posX && p.posY === e.posY\n          );\n          if (index >= 0) {\n            newPixels[index] = updatedPixelAccount;\n          } else {\n            newPixels.push(updatedPixelAccount);\n          }\n          return newPixels;"
+  },
+  {
+   "h": "Rules that live only in the browser",
+   "path": "frontend/components/Pixel.tsx",
+   "a": 72,
+   "b": 100,
+   "after": [
+    "The 33-second cooldown is kept in `localStorage`, and the fee is a separate System Program transfer the page adds to the same transaction. Neither is in the program."
+   ],
+   "code": "const updatePixel = async () => {\nconst lastClickTime = localStorage.getItem(\"lastClickTime\");\nconst now = Date.now();\n\nif (lastClickTime && now - Number(lastClickTime) < 33000) {\nreturn;\n}\n\nconst transaction = new Transaction();\n\ntry {\n// Add the updatePixel instruction\ntransaction.add(\nawait program.methods\n.updatePixel(selectedColor.r, selectedColor.g, selectedColor.b)\n.accounts({\npixel: getPixelAddress(),\n})\n.instruction()\n);\n\n// Add the SOL fee transfer instruction\nconst feeRecipient = new PublicKey(process.env.NEXT_PUBLIC_FEE_RECIPIENT_ADDRESS);\nconst feeAmountSol = parseFloat(process.env.NEXT_PUBLIC_FEE_AMOUNT_SOL || \"0\");\nconst lamports = feeAmountSol * LAMPORTS_PER_SOL;\n\ntransaction.add(\nSystemProgram.transfer({\nfromPubkey: program.provider.publicKey,"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Client-side rules are suggestions.",
+   "body": "Anyone can call `update_pixel` from a script without the fee transfer and without waiting. If a fee or rate limit matters, enforce it in the program, for example by storing `last_updated` and requiring a payment account.",
+   "security": true
+  },
+  {
+   "t": "Unauthenticated points.",
+   "body": "The page posts the wallet address to `/api/updateUserPoints` after a click. The server cannot tell whether that wallet changed a pixel unless it verifies the transaction signature on chain.",
+   "security": true
+  },
+  {
+   "t": "Race to create.",
+   "body": "Two users clicking the same empty pixel at once both send `create_pixel`; the second fails because the account already exists. The UI should fall back to `update_pixel`."
+  },
+  {
+   "t": "`getProgramAccounts` gets heavy.",
+   "body": "Fetching every pixel is fine for hundreds of accounts but slow for tens of thousands; many RPC providers limit it. Store rows in larger accounts or use an indexer."
+  },
+  {
+   "t": "Dead checks hide real ones.",
+   "body": "Range checks on full-range types never fail and the error names for green and blue are swapped. Remove dead code so reviewers see the checks that matter."
+  }
+ ],
+ "exercise": {
+  "h": "paint, repaint and bypass the cooldown",
+  "steps": [
+   "Open [the Picassol app](/dapps/picassol-hackathon/) on Devnet, connect a wallet, pick a colour and click an empty pixel. Open the transaction in the explorer.",
+   "Click the same pixel again with another colour within 33 seconds, then after 33 seconds.",
+   "Note the explorer instructions for the second transaction: `update_pixel` plus a System Program transfer.",
+   "Compute the pixel’s address yourself: `PublicKey.findProgramAddressSync([Buffer.from('pixel'), Buffer.from([x, y])], programId)` and compare it with the account in the explorer.",
+   "Check that account’s balance in the explorer."
+  ],
+  "expect": [
+   "The first click creates a 14-byte account holding 988,320 lamports, the rent-exempt minimum.",
+   "Within 33 seconds nothing is sent: the page returns before building a transaction. After the wait, the update goes through.",
+   "The address you derived equals the pixel account."
+  ],
+  "stretch": "Write a script that calls only `updatePixel` for your pixel (no fee transfer) and confirm the program accepts it."
+ },
+ "check": [
+  {
+   "q": "Why does each pixel have a predictable address?",
+   "a": "It is a PDA seeded with `\"pixel\"` and the two coordinate bytes, so anyone can derive the address of pixel (x, y) from the program id."
+  },
+  {
+   "q": "Who can change a pixel’s colour?",
+   "a": "Anyone: `update_pixel` has no signer requirement, only a seeds check on the pixel account."
+  },
+  {
+   "q": "Where is the 33-second cooldown enforced?",
+   "a": "Only in the browser, in `localStorage`; the program does not check it."
+  },
+  {
+   "q": "What does one pixel cost to create, and who pays?",
+   "a": "About 988,320 lamports of rent (plus the transaction fee), paid by the user who signs `create_pixel`."
+  }
+ ]
+}

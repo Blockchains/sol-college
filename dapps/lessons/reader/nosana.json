@@ -1,0 +1,88 @@
+{
+ "learn": [
+  "Escrow a job deposit of price × timeout in a market vault.",
+  "Claim work with a staked node and pay for the time used on finish."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity)."
+ ],
+ "know": "A taxi meter with a deposit: you pay up front for the maximum trip, the driver is paid for the time actually taken, and you get the rest back.",
+ "concepts": [
+  {
+   "h": "Listing",
+   "body": [
+    "A client lists a job by IPFS CID, depositing price × timeout into the market vault."
+   ]
+  },
+  {
+   "h": "Running",
+   "body": [
+    "A staked node claims it with `work`, creating a run account, runs the container, and `finish` posts the result CID, paying the node for time used and refunding the rest. `quit` returns a claimed job (STOPPED) so the poster can recover the deposit."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Listing a job",
+   "path": "programs/nosana-jobs/src/instructions/list.rs",
+   "a": 77,
+   "b": 111,
+   "code": "    pub fn handler(&mut self, ipfs_job: [u8; 32], timeout: i64) -> Result<()> {\n        // create the job\n        self.job.create(\n            ipfs_job,\n            self.market.key(),\n            self.payer.key(),\n            self.market.job_price,\n            self.authority.key(),\n            timeout,\n        );\n\n        // update the market\n        match QueueType::from(self.market.queue_type) {\n            QueueType::Job | QueueType::Empty => self.market.add_to_queue(self.job.key(), true),\n            QueueType::Node => RunAccount::initialize(\n                self.payer.to_account_info(),\n                self.run.to_account_info(),\n                self.system_program.key(),\n                self.job.key(),\n                self.market.pop_from_queue(),\n            ),\n        }?;\n\n        if self.job.price == 0 {\n            return Ok(());\n        }\n\n        // deposit job payment and transfer network fee\n        let (deposit, fee) = self.job.get_deposit_and_fee(timeout);\n        transfer_tokens_to_vault_with_signer!(self, payer, deposit)?;\n        if fee == 0 {\n            return Ok(());\n        }\n        transfer_fee!(self, user, payer, &[], fee)\n    }"
+  },
+  {
+   "h": "Claiming work",
+   "path": "programs/nosana-jobs/src/instructions/work.rs",
+   "a": 47,
+   "b": 60,
+   "code": "    pub fn handler(&mut self) -> Result<()> {\n        match QueueType::from(self.market.queue_type) {\n            QueueType::Node | QueueType::Empty => {\n                self.market.add_to_queue(self.authority.key(), false)\n            }\n            QueueType::Job => RunAccount::initialize(\n                self.payer.to_account_info(),\n                self.run.to_account_info(),\n                self.system_program.key(),\n                self.market.pop_from_queue(),\n                self.authority.key(),\n            ),\n        }\n    }"
+  },
+  {
+   "h": "Finishing",
+   "path": "programs/nosana-jobs/src/state.rs",
+   "a": 302,
+   "b": 308,
+   "code": "    pub fn finish(&mut self, ipfs_result: [u8; 32], node: Pubkey, time_end: i64, time_start: i64) {\n        self.ipfs_result = ipfs_result;\n        self.node = node;\n        self.state = JobState::Done as u8;\n        self.time_end = time_end;\n        self.time_start = time_start;\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Results are claims.",
+   "body": "The result CID is what the node says it produced; verification is off chain.",
+   "security": true
+  },
+  {
+   "t": "Staking gates nodes.",
+   "body": "Requiring a stake raises the cost of spam nodes but does not prove honest work."
+  },
+  {
+   "t": "Timeouts.",
+   "body": "A node that never finishes ties up the deposit until quit or timeout handling."
+  }
+ ],
+ "exercise": {
+  "h": "list and read a job",
+  "steps": [
+   "Open [the Nosana app](/dapps/nosana/) on Devnet and list a job with a test CID and short timeout.",
+   "Read the market vault balance.",
+   "Inspect a lab job’s run account."
+  ],
+  "expect": [
+   "The vault holds price × timeout."
+  ],
+  "stretch": "Compute the refund for a job finished in half its timeout."
+ },
+ "check": [
+  {
+   "q": "What is deposited?",
+   "a": "Price × timeout."
+  },
+  {
+   "q": "What does `finish` pay?",
+   "a": "The node for time used, refunding the rest."
+  },
+  {
+   "q": "What does `quit` do?",
+   "a": "Returns a claimed job to STOPPED so the deposit can be recovered."
+  }
+ ]
+}

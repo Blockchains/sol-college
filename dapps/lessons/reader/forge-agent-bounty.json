@@ -1,0 +1,84 @@
+{
+ "learn": [
+  "Escrow a bounty in a token account PDA keyed by creator and bounty id.",
+  "Walk claim, submit and approve.",
+  "Notice a fee that stays in escrow rather than going anywhere."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`."
+ ],
+ "know": "A bounty board where the poster locks the reward up front, an agent claims and completes the task, and the poster approves the payout.",
+ "concepts": [
+  {
+   "h": "Escrow",
+   "body": [
+    "`initialize` writes `[\"marketplace\"]`. `create_bounty` escrows SPL tokens into `[\"escrow\", creator, bounty_id]`."
+   ]
+  },
+  {
+   "h": "Payout",
+   "body": [
+    "An agent claims and submits completion; the creator approves, paying 95% of the reward. The 5% platform fee is not transferred anywhere: it remains in the escrow account."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a bounty",
+   "path": "programs/agent-bounty/src/lib.rs",
+   "a": 18,
+   "b": 65,
+   "code": "    pub fn create_bounty(\n        ctx: Context<CreateBounty>,\n        title: String,\n        description: String,\n        requirements: String,\n        reward: u64,\n        deadline: i64,\n    ) -> Result<()> {\n        require!(title.len() <= 100, ErrorCode::TitleTooLong);\n        require!(description.len() <= 500, ErrorCode::DescriptionTooLong);\n        require!(requirements.len() <= 200, ErrorCode::RequirementsTooLong);\n        require!(reward > 0, ErrorCode::InvalidReward);\n        require!(deadline > Clock::get()?.unix_timestamp, ErrorCode::InvalidDeadline);\n\n        let bounty = &mut ctx.accounts.bounty;\n        bounty.id = ctx.accounts.marketplace.total_bounties;\n        bounty.creator = ctx.accounts.creator.key();\n        bounty.title = title;\n        bounty.description = description;\n        bounty.requirements = requirements;\n        bounty.reward = reward;\n        bounty.deadline = deadline;\n        bounty.status = BountyStatus::Open;\n        bounty.assigned_agent = None;\n        bounty.created_at = Clock::get()?.unix_timestamp;\n        bounty.completion_data = None;\n        bounty.submission_url = None;\n        bounty.rejection_reason = None;\n        bounty.submitted_at = None;\n        bounty.completed_at = None;\n\n        // Transfer tokens to escrow\n        let transfer_ctx = CpiContext::new(\n            ctx.accounts.token_program.to_account_info(),\n            Transfer {\n                from: ctx.accounts.creator_token_account.to_account_info(),\n                to: ctx.accounts.escrow_token_account.to_account_info(),\n                authority: ctx.accounts.creator.to_account_info(),\n            },\n        );\n        token::transfer(transfer_ctx, reward)?;\n\n        let marketplace = &mut ctx.accounts.marketplace;\n        marketplace.total_bounties += 1;\n        marketplace.total_volume += reward;\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Approving",
+   "path": "programs/agent-bounty/src/lib.rs",
+   "a": 107,
+   "b": 146,
+   "code": "    pub fn approve_completion(ctx: Context<ApproveCompletion>) -> Result<()> {\n        let bounty = &mut ctx.accounts.bounty;\n        require!(bounty.status == BountyStatus::PendingReview, ErrorCode::BountyNotPendingReview);\n        require!(bounty.creator == ctx.accounts.creator.key(), ErrorCode::NotBountyCreator);\n\n        bounty.status = BountyStatus::Completed;\n        bounty.completed_at = Some(Clock::get()?.unix_timestamp);\n\n        // Calculate platform fee (5%)\n        let platform_fee = bounty.reward * 5 / 100;\n        let agent_payment = bounty.reward - platform_fee;\n\n        // Transfer payment to agent\n        let seeds = &[\n            b\"escrow\",\n            bounty.creator.as_ref(),\n            &bounty.id.to_le_bytes(),\n            &[ctx.bumps.escrow_token_account],\n        ];\n        let signer = &[&seeds[..]];\n\n        let transfer_ctx = CpiContext::new_with_signer(\n            ctx.accounts.token_program.to_account_info(),\n            Transfer {\n                from: ctx.accounts.escrow_token_account.to_account_info(),\n                to: ctx.accounts.agent_token_account.to_account_info(),\n                authority: ctx.accounts.escrow_token_account.to_account_info(),\n            },\n            signer,\n        );\n        token::transfer(transfer_ctx, agent_payment)?;\n\n        // Update agent profile\n        let agent_profile = &mut ctx.accounts.agent_profile;\n        agent_profile.completed_bounties += 1;\n        agent_profile.total_earned += agent_payment;\n        agent_profile.reputation_score += 50; // Boost reputation\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Fees with no destination.",
+   "body": "A fee left in escrow is lost unless some instruction can withdraw it. Send it to a treasury or close the escrow to the creator.",
+   "security": true
+  },
+  {
+   "t": "Creator-only approval.",
+   "body": "The creator can withhold approval after receiving the work.",
+   "security": true
+  },
+  {
+   "t": "Claims without commitment.",
+   "body": "If claiming costs nothing, agents can claim many bounties and block others."
+  }
+ ],
+ "exercise": {
+  "h": "post and pay a bounty",
+  "steps": [
+   "Create a devnet mint. Open [the Forge bounty console](/dapps/forge-agent-bounty/) on Devnet and `create_bounty` for 100 tokens.",
+   "Claim and submit from a second wallet, then approve from the creator.",
+   "Check the escrow token account balance."
+  ],
+  "expect": [
+   "The agent receives 95 tokens; 5 tokens remain in the escrow."
+  ],
+  "stretch": "Write an instruction that moves the stranded fee to a treasury."
+ },
+ "check": [
+  {
+   "q": "What share does the agent receive?",
+   "a": "95% of the reward."
+  },
+  {
+   "q": "Where does the 5% go?",
+   "a": "It stays in the escrow token account."
+  },
+  {
+   "q": "Who approves payment?",
+   "a": "The bounty creator."
+  }
+ ]
+}

@@ -1,0 +1,91 @@
+{
+ "learn": [
+  "Verify a provider’s signed quote with a sibling Ed25519 instruction before escrowing payment.",
+  "Bind price, mint, expiry and nonce into the signed message.",
+  "Close a job on confirmation and refund it on failure."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 6.16 (AgentsPay) for a detailed look at Ed25519 instruction introspection."
+ ],
+ "know": "Like accepting a signed quotation before paying a deposit: the provider signs “I will do task X for amount Y until time Z, quote number N”, and the escrow only accepts payment that matches a valid quote.",
+ "concepts": [
+  {
+   "h": "Providers",
+   "body": [
+    "`register_provider` writes `[\"provider\", authority]` with a 3–50 byte name, a non-zero task-type bitmask and a QVAC DHT peer id used to reach the provider off chain."
+   ]
+  },
+  {
+   "h": "Quoted jobs",
+   "body": [
+    "`create_job` reads the instructions sysvar and requires an Ed25519 instruction in the same transaction over the quote (amount, mint, `valid_until`, `quote_nonce`), signed by the provider. Only then does it escrow native SOL in the job account. `provider_complete` records a response hash, and `consumer_confirm` pays the provider and closes the job."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Creating a quoted job",
+   "path": "programs/qvac_marketplace/src/instructions/create_job.rs",
+   "a": 63,
+   "b": 132,
+   "code": "#[allow(clippy::too_many_arguments)]\npub fn handler(\n    ctx: Context<CreateJob>,\n    request_hash: [u8; 32],\n    nonce: u64,\n    amount: u64,\n    payment_mint: Pubkey,\n    quote_signature: [u8; 64],\n    task_type: u8,\n    valid_until: i64,\n    quote_nonce: [u8; 16],\n) -> Result<()> {\n    require!(\n        request_hash != [0u8; 32],\n        MarketplaceError::InvalidRequestHash,\n    );\n\n    let now = Clock::get()?.unix_timestamp;\n    require!(valid_until >= now, MarketplaceError::QuoteExpired);\n\n    require!(\n        TaskType::is_valid(task_type),\n        MarketplaceError::InvalidTaskType\n    );\n    require!(\n        ctx.accounts.provider.task_types & TaskType::bit(task_type) != 0,\n        MarketplaceError::TaskTypeNotSupported,\n    );\n\n    require!(amount >= MIN_AMOUNT, MarketplaceError::AmountBelowMinimum);\n\n    // MVP: SOL only. Field is preserved for V2 SPL implementation.\n    require!(\n        payment_mint == Pubkey::default(),\n        MarketplaceError::PaymentMintMismatch,\n    );\n\n    // Reconstruct the canonical signed payload (raw concatenation; no\n    // SHA256 wrapping — Ed25519 hashes internally).\n    // Layout: amount_le (8) || payment_mint (32) || valid_until_le (8) || quote_nonce (16)\n    let mut payload = Vec::with_capacity(64);\n    payload.extend_from_slice(&amount.to_le_bytes());\n    payload.extend_from_slice(payment_mint.as_ref());\n    payload.extend_from_slice(&valid_until.to_le_bytes());\n    payload.extend_from_slice(&quote_nonce);\n\n    let authority_bytes = ctx.accounts.provider.authority.to_bytes();\n    verify_ed25519_sibling(\n        ctx.accounts.instructions.as_ref(),\n        &authority_bytes,\n        &quote_signature,\n        &payload,\n    )?;\n\n    // Native SOL transfer: consumer → Job PDA.\n    invoke(\n        &system_instruction::transfer(\n            ctx.accounts.consumer.key,\n            &ctx.accounts.job.key(),\n            amount,\n        ),\n        &[\n            ctx.accounts.consumer.to_account_info(),\n            ctx.accounts.job.to_account_info(),\n            ctx.accounts.system_program.to_account_info(),\n        ],\n    )?;\n\n    // Populate Job.\n    let provider_key = ctx.accounts.provider.key();"
+  },
+  {
+   "h": "Confirming and paying",
+   "path": "programs/qvac_marketplace/src/instructions/consumer_confirm.rs",
+   "a": 71,
+   "b": 120,
+   "code": "pub fn handler(ctx: Context<ConsumerConfirm>) -> Result<()> {\n    // Permission gate: consumer may confirm any time; anyone else must\n    // wait for CONFIRM_WINDOW after `provider_done_at`.\n    if ctx.accounts.signer.key() != ctx.accounts.job.consumer {\n        let now = Clock::get()?.unix_timestamp;\n        let release_at = ctx\n            .accounts\n            .job\n            .provider_done_at\n            .checked_add(CONFIRM_WINDOW)\n            .ok_or(MarketplaceError::ArithmeticOverflow)?;\n        require!(now >= release_at, MarketplaceError::ConfirmWindowNotElapsed);\n    }\n\n    let amount = ctx.accounts.job.amount;\n\n    // Drain `amount` lamports: Job → provider_authority.\n    let job_info = ctx.accounts.job.to_account_info();\n    let payout_info = ctx.accounts.provider_authority.to_account_info();\n\n    let new_job_lamports = job_info\n        .lamports()\n        .checked_sub(amount)\n        .ok_or(MarketplaceError::InsufficientEscrow)?;\n    **job_info.try_borrow_mut_lamports()? = new_job_lamports;\n\n    let new_payout_lamports = payout_info\n        .lamports()\n        .checked_add(amount)\n        .ok_or(MarketplaceError::ArithmeticOverflow)?;\n    **payout_info.try_borrow_mut_lamports()? = new_payout_lamports;\n\n    // Update Provider reputation/earnings counters.\n    let provider = &mut ctx.accounts.provider;\n    provider.jobs_completed = provider\n        .jobs_completed\n        .checked_add(1)\n        .ok_or(MarketplaceError::ArithmeticOverflow)?;\n    provider.total_earned = provider\n        .total_earned\n        .checked_add(amount)\n        .ok_or(MarketplaceError::ArithmeticOverflow)?;\n\n    // No-op in practice: Anchor's `close = consumer` zeros the account on\n    // exit, so this write is never read by anyone. Kept for defensive clarity\n    // in case future code paths inspect the Job before close.\n    ctx.accounts.job.state = JobState::Completed;\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Refunds",
+   "path": "programs/qvac_marketplace/src/instructions/refund_job.rs",
+   "a": 42,
+   "b": 84,
+   "code": "pub fn handler(ctx: Context<RefundJob>) -> Result<()> {\n    match ctx.accounts.job.state {\n        JobState::Pending => {}\n        JobState::ProviderDone => {\n            return Err(error!(MarketplaceError::RefundBlockedProviderDelivered));\n        }\n        _ => return Err(error!(MarketplaceError::JobNotRefundable)),\n    }\n\n    let now = Clock::get()?.unix_timestamp;\n    let deadline = ctx\n        .accounts\n        .job\n        .created_at\n        .checked_add(JOB_TIMEOUT)\n        .ok_or(MarketplaceError::ArithmeticOverflow)?;\n    require!(\n        now >= deadline,\n        MarketplaceError::RefundTimeoutNotElapsed\n    );\n\n    // Drain `amount` lamports: Job → consumer. Anchor's `close = consumer`\n    // sweeps the remaining rent-exempt minimum to consumer at account-exit.\n    let amount = ctx.accounts.job.amount;\n    let job_info = ctx.accounts.job.to_account_info();\n    let consumer_info = ctx.accounts.consumer.to_account_info();\n\n    let new_job_lamports = job_info\n        .lamports()\n        .checked_sub(amount)\n        .ok_or(MarketplaceError::InsufficientEscrow)?;\n    **job_info.try_borrow_mut_lamports()? = new_job_lamports;\n\n    let new_consumer_lamports = consumer_info\n        .lamports()\n        .checked_add(amount)\n        .ok_or(MarketplaceError::ArithmeticOverflow)?;\n    **consumer_info.try_borrow_mut_lamports()? = new_consumer_lamports;\n\n    ctx.accounts.job.state = JobState::Refunded;\n\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Verify the precompile’s layout.",
+   "body": "Reading a signature from a sibling instruction is only safe if the program checks the instruction’s program id, offsets and that the signed message equals the expected bytes.",
+   "security": true
+  },
+  {
+   "t": "Quote replay.",
+   "body": "Without a used-nonce record or expiry, the same signed quote could fund several jobs; `quote_nonce` and `valid_until` exist for this.",
+   "security": true
+  },
+  {
+   "t": "Off-chain identity.",
+   "body": "The peer id is only a hint for finding the provider; it proves nothing about who answers."
+  }
+ ],
+ "exercise": {
+  "h": "register a provider and inspect a quoted job",
+  "steps": [
+   "Open [the QVAC marketplace console](/dapps/qvac-marketplace/) on Devnet and `register_provider` with a name, task types 1 and a non-zero 32-byte peer id.",
+   "List **Job** accounts and open the lab’s `create_job` transaction in the explorer.",
+   "Find the Ed25519 instruction before it and read the signed message bytes."
+  ],
+  "expect": [
+   "The lab transaction has an Ed25519 instruction followed by `create_job`; its message contains the amount and quote nonce."
+  ],
+  "stretch": "Build a `create_job` without the Ed25519 instruction and predict the error."
+ },
+ "check": [
+  {
+   "q": "Why must the Ed25519 instruction be in the same transaction?",
+   "a": "The program reads it through the instructions sysvar, which only exposes the current transaction."
+  },
+  {
+   "q": "What does `quote_nonce` prevent?",
+   "a": "Reusing one signed quote for several jobs."
+  },
+  {
+   "q": "What closes a job?",
+   "a": "`consumer_confirm`, which pays the provider; `refund_job` returns funds to the consumer."
+  }
+ ]
+}

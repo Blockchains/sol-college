@@ -1,0 +1,81 @@
+{
+ "learn": [
+  "Open a one-per-wallet campaign PDA and receive SOL donations into it directly.",
+  "Withdraw program-owned lamports without going below rent-exempt."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.4 (transaction atomicity)."
+ ],
+ "know": "A crowdfunding page whose collection box is the page itself: donations go straight into the campaign account and only its creator can take them out.",
+ "concepts": [
+  {
+   "h": "Campaigns",
+   "body": [
+    "A campaign is `[\"CROWDFUND\", admin]`, holding name, description, links, target and totals; each wallet has one."
+   ]
+  },
+  {
+   "h": "Money flow",
+   "body": [
+    "Anyone donates SOL by a System Program transfer into the campaign account. The admin withdraws by debiting the program-owned account directly, never below its rent-exempt minimum."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Donating",
+   "path": "anchor-project/programs/smart-contracts/src/lib.rs",
+   "a": 58,
+   "b": 76,
+   "code": "  pub fn donate(ctx: Context<Donate>, amount: u64) -> ProgramResult {\n    let ix = anchor_lang::solana_program::system_instruction::transfer(\n      &ctx.accounts.user.key(),\n      &ctx.accounts.campaign.key(),\n      amount\n    );\n    // Store the result of the invoke function call\n    let result = anchor_lang::solana_program::program::invoke(\n      &ix,\n      &[ctx.accounts.user.to_account_info(), ctx.accounts.campaign.to_account_info()]\n    );\n    // Check if the invoke operation was successful\n    if let Err(e) = result {\n      return Err(e.into()); // Convert the error to a ProgramResult\n    }\n    // Proceed with the rest of the function\n    (&mut ctx.accounts.campaign).amount_donated += amount;\n    Ok(())\n  }"
+  },
+  {
+   "h": "Withdrawing",
+   "path": "anchor-project/programs/smart-contracts/src/lib.rs",
+   "a": 38,
+   "b": 53,
+   "code": "  pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> ProgramResult {\n    let campaign = &mut ctx.accounts.campaign;\n    let user = &mut ctx.accounts.user;\n    //restricts Withdrawal to campaign admin\n    if campaign.admin != *user.key {\n      return Err(ProgramError::IncorrectProgramId);\n    }\n    let rent_balance = Rent::get()?.minimum_balance(campaign.to_account_info().data_len());\n    if **campaign.to_account_info().lamports.borrow() - rent_balance < amount {\n      return Err(ProgramError::InsufficientFunds);\n    }\n    **campaign.to_account_info().try_borrow_mut_lamports()? -= amount;\n    **user.to_account_info().try_borrow_mut_lamports()? += amount;\n    (&mut ctx.accounts.campaign).amount_withdrawn += amount;\n    Ok(())\n  }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Rent floor.",
+   "body": "Withdrawing below rent-exempt would make the account collectable; the check prevents it."
+  },
+  {
+   "t": "No refunds.",
+   "body": "Donors cannot get money back if the target is missed.",
+   "security": true
+  },
+  {
+   "t": "Text fields cost rent.",
+   "body": "Long descriptions and links make the account expensive."
+  }
+ ],
+ "exercise": {
+  "h": "fund and withdraw",
+  "steps": [
+   "Open [the PulseFund app](/dapps/pulsefund-sol/) on Devnet and create a campaign.",
+   "Donate 0.01 SOL from a second wallet.",
+   "Withdraw the full balance as admin."
+  ],
+  "expect": [
+   "The withdrawal is limited to the balance above rent-exempt."
+  ],
+  "stretch": "Try to create a second campaign from the same wallet."
+ },
+ "check": [
+  {
+   "q": "What are the campaign seeds?",
+   "a": "`[\"CROWDFUND\", admin]`."
+  },
+  {
+   "q": "How do donations arrive?",
+   "a": "By a System Program transfer into the campaign account."
+  },
+  {
+   "q": "What limits a withdrawal?",
+   "a": "The rent-exempt minimum."
+  }
+ ]
+}

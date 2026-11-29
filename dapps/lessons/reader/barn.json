@@ -1,0 +1,93 @@
+{
+ "learn": [
+  "Separate a wallet-keyed authority PDA from a username-keyed profile PDA.",
+  "Award grants in SOL or an SPL token and pay milestones capped at the approved amount.",
+  "Find a real logic bug in a reject path."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions)."
+ ],
+ "know": "A grant foundation: sponsors fund projects milestone by milestone, developers submit milestones for review, and payment is made only for accepted ones.",
+ "concepts": [
+  {
+   "h": "Profiles",
+   "body": [
+    "Each wallet gets an authority PDA keyed by the wallet that points at a profile PDA keyed by a username, so usernames are unique and wallets have one profile."
+   ]
+  },
+  {
+   "h": "Grants and milestones",
+   "body": [
+    "Sponsors create grant programs and award one grant per project. Devs add milestones and submit them; the sponsor accepts or sends them back. `settle` pays an accepted milestone from the sponsor’s wallet, capped at the approved amount. The reject instruction, because of a bug, accepts the milestone."
+   ]
+  }
+ ],
+ "walk": [
+  {
+   "h": "Awarding a grant",
+   "path": "protocol/programs/barn/src/contexts/award_grant.rs",
+   "a": 54,
+   "b": 75,
+   "code": "    pub fn award_grant(\n        &mut self,\n        uri: String,\n        approved_amount: u64,\n        bumps: &AwardGrantBumps,\n    ) -> Result<()> {\n        self.grant.set_inner(Grant {\n            bump: bumps.grant,\n            program: self.grant_program.key(),\n            project: self.project.key(),\n            uri,\n            id: self.grant_program.count,\n            count: 0,\n            payment_mint: self.payment_mint.key(),\n            approved_amount,\n            paid_out: 0,\n        });\n\n        self.grant_program.add_grant()?;\n\n        self.project.receive_grant(&self.grant.key())\n    }"
+  },
+  {
+   "h": "Accepting a milestone",
+   "path": "protocol/programs/barn/src/contexts/update_grant_milestone.rs",
+   "a": 73,
+   "b": 77,
+   "code": "    pub fn accept_milestone(&mut self) -> Result<()> {\n        self.profile.require_sponsor()?;\n        self.check_signer()?;\n        self.grant_milestone.accept()\n    }"
+  },
+  {
+   "h": "The reject bug",
+   "path": "protocol/programs/barn/src/contexts/update_grant_milestone.rs",
+   "a": 67,
+   "b": 71,
+   "after": [
+    "Compare the status this sets with the accept path above."
+   ],
+   "code": "    pub fn reject_milestone(&mut self) -> Result<()> {\n        self.profile.require_sponsor()?;\n        self.check_signer()?;\n        self.grant_milestone.reject()\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Copy-paste bugs.",
+   "body": "The reject handler sets the accepted state; test every branch of a state machine, not just the happy path.",
+   "security": true
+  },
+  {
+   "t": "Paying from the sponsor’s wallet.",
+   "body": "Settling from a live wallet, not an escrow, means a grant can fail if the sponsor spends the money.",
+   "security": true
+  },
+  {
+   "t": "Username squatting.",
+   "body": "Unique usernames on a first-come basis invite squatting."
+  }
+ ],
+ "exercise": {
+  "h": "create profiles and submit a milestone",
+  "steps": [
+   "Open [the Barn app](/dapps/barn/) on Devnet and create a sponsor profile and, from another wallet, a dev profile.",
+   "Award a grant, add a milestone and submit it.",
+   "From the sponsor, reject it and read its status."
+  ],
+  "expect": [
+   "The rejected milestone shows as accepted."
+  ],
+  "stretch": "Write the one-line fix and a test for it."
+ },
+ "check": [
+  {
+   "q": "Why two PDAs per profile?",
+   "a": "One keyed by wallet (one profile each) points at one keyed by username (unique names)."
+  },
+  {
+   "q": "What caps a settlement?",
+   "a": "The approved milestone amount."
+  },
+  {
+   "q": "What does the reject bug do?",
+   "a": "It marks the milestone accepted."
+  }
+ ]
+}

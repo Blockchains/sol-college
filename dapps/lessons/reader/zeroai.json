@@ -1,0 +1,118 @@
+{
+ "learn": [
+  "Wrap a foreign account type for Anchor by implementing `Owner` and `AccountDeserialize`, so `Account<PriceFeed>` checks the Pyth program owns it.",
+  "Pin oracle accounts to addresses stored in config with `address = vault.btc_feed`.",
+  "Handle stale or missing prices explicitly instead of writing zeros.",
+  "Size accounts that hold vectors for their largest content."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.6 (application state).",
+  "Lesson 7.6 (Aegis) for Pyth’s current pull-oracle `PriceUpdateV2` accounts."
+ ],
+ "know": "If you have called a market-data API, you know to check the timestamp on a quote before trusting it, and to treat “no quote” as an error, not as a price of zero. ZeroAI’s prediction game reads six Pyth prices on chain; the interesting parts are how it proves the accounts are real Pyth data and what it does when they are old.",
+ "concepts": [
+  {
+   "h": "A typed wrapper for Pyth accounts",
+   "body": [
+    "`PriceFeed` wraps the Pyth SDK type. Its `Owner` impl returns the Pyth devnet oracle program id, and its `AccountDeserialize` impl parses the bytes with `load_price_account`. With those, `Account<'info, PriceFeed>` makes Anchor reject any account not owned by Pyth, and `try_serialize` returns an error so the program can never write to it."
+   ]
+  },
+  {
+   "h": "Feeds fixed by config",
+   "body": [
+    "`initvault` stores six feed addresses in a `Vault` (a keypair account) along with its admin. In `AddGame`, each feed account has `address = vault.<feed>`, so callers cannot substitute another genuine Pyth account for a different asset."
+   ]
+  },
+  {
+   "h": "Freshness",
+   "body": [
+    "`get_price_no_older_than(now, 60)` returns `None` if the feed was last published more than 60 seconds ago. The program then stores 0 for that asset. Prices are scaled from Pyth’s exponent (typically −8) to four decimal places."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/zeroai-program/src/`.",
+ "walk": [
+  {
+   "h": "Making Anchor understand Pyth accounts",
+   "path": "programs/zeroai-program/src/state.rs",
+   "a": 39,
+   "b": 68,
+   "code": "#[derive(Clone)]\npub struct PriceFeed(pyth_sdk::PriceFeed);\n\nimpl anchor_lang::Owner for PriceFeed {\n    fn owner() -> Pubkey {\n        // Make sure the owner is the pyth oracle account on solana devnet\n        let oracle_addr = \"gSbePebfvPy7tRqimPoVecS2UsBvYv46ynrzWocc92s\";\n        Pubkey::from_str(&oracle_addr).unwrap()\n    }\n}\n\nimpl anchor_lang::AccountDeserialize for PriceFeed {\n    fn try_deserialize_unchecked(data: &mut &[u8]) -> Result<Self> {\n\n        let account: &SolanaPriceAccount =\n            load_price_account(data).map_err(|_x| error!(ErrorCode::PythError))?;\n\n        // Use a dummy key since the key field will be removed from the SDK\n        let zeros: [u8; 32] = [0; 32];\n        let dummy_key = Pubkey::from(*&zeros);\n        let feed = account.to_price_feed(&dummy_key);\n        Ok(PriceFeed(feed))\n    }\n}\n\nimpl anchor_lang::AccountSerialize for PriceFeed {\n    fn try_serialize<W: std::io::Write>(&self, _writer: &mut W) -> std::result::Result<(), Error> {\n        Err(error!(ErrorCode::TryToSerializePriceAccount))\n    }\n}"
+  },
+  {
+   "h": "Snapshotting six prices",
+   "path": "programs/zeroai-program/src/instructions/add.rs",
+   "a": 5,
+   "b": 50,
+   "code": "pub fn add_game(ctx: Context<AddGame>, symbol: Vec<String>, price: Vec<u64>) -> Result<()> {\n    let current_timestamp = Clock::get()?.unix_timestamp;\n\n    let feeds = vec![\n        &ctx.accounts.pyth_btc,\n        &ctx.accounts.pyth_eth,\n        &ctx.accounts.pyth_sol,\n        &ctx.accounts.pyth_bnb,\n        &ctx.accounts.pyth_doge,\n        &ctx.accounts.pyth_jup,\n    ];\n\n    let mut close_price: Vec<u64> = Vec::new();\n\n    for feed in feeds {\n        let price = feed.get_price_no_older_than(current_timestamp, 60);\n        match price {\n            Some(price) => {\n                let get_price = u64::try_from(price.price).unwrap()\n                    / 10u64.pow(u32::try_from(-price.expo - 4).unwrap());\n                close_price.push(get_price);\n            }\n            None => {\n                close_price.push(0);\n            }\n        }\n    }\n\n    let games = &mut ctx.accounts.game;\n\n    games.author = ctx.accounts.admin.key();\n    games.timestamp = current_timestamp;\n    games.symbol = symbol;\n    games.targetprice = price;\n    games.closeprice = close_price;\n    games.count += 1;\n\n    emit!(GameEvent {\n        count: games.count,\n        symbol: games.symbol.clone(),\n        targetprice: games.targetprice.clone(),\n        closeprice: games.closeprice.clone(),\n        timestamp: games.timestamp,\n    });\n    Ok(())\n}"
+  },
+  {
+   "h": "Feeds pinned to the vault",
+   "path": "programs/zeroai-program/src/instructions/add.rs",
+   "a": 52,
+   "b": 91,
+   "code": "#[derive(Accounts)]\n#[instruction(symbol:String)]\npub struct AddGame<'info> {\n    #[account(\n        has_one = admin,\n     )]\n    pub vault: Account<'info, Vault>,\n    #[account(\n        mut,\n        seeds = [b\"games\", admin.key().as_ref()],\n        bump,\n    )]\n    pub game: Account<'info, InstantWinGame>,\n    #[account(mut)]\n    pub admin: Signer<'info>,\n    #[account(\n        address = vault.btc_feed @ ErrorCode::InvalidArgument\n    )]\n    pub pyth_btc: Account<'info, PriceFeed>,\n    #[account(\n        address = vault.eth_feed @ ErrorCode::InvalidArgument\n    )]\n    pub pyth_eth: Account<'info, PriceFeed>,\n    #[account(\n        address = vault.sol_feed @ ErrorCode::InvalidArgument\n    )]\n    pub pyth_sol: Account<'info, PriceFeed>,\n    #[account(\n        address = vault.bnb_feed @ ErrorCode::InvalidArgument\n    )]\n    pub pyth_bnb: Account<'info, PriceFeed>,\n    #[account(\n        address = vault.doge_feed @ ErrorCode::InvalidArgument\n    )]\n    pub pyth_doge: Account<'info, PriceFeed>,\n    #[account(\n        address = vault.jup_feed @ ErrorCode::InvalidArgument\n    )]\n    pub pyth_jup: Account<'info, PriceFeed>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Zero is not a price.",
+   "body": "A stale feed writes `0` as the close price; any later payout logic would treat that as a real value. Return an error, or store `Option<u64>` and refuse to settle without a price.",
+   "security": true
+  },
+  {
+   "t": "Legacy push feeds.",
+   "body": "These are Pyth’s older push-model price accounts, which are no longer kept fresh on devnet; that is why the lab’s snapshot was all zeros. New code should use the Pyth Solana Receiver’s `PriceUpdateV2` accounts.",
+   "security": true
+  },
+  {
+   "t": "`unwrap()` on oracle data.",
+   "body": "`u64::try_from(price.price).unwrap()` panics on a negative price, and `-price.expo - 4` panics for exponents above −4. Convert with checked maths and named errors."
+  },
+  {
+   "t": "Confidence ignored.",
+   "body": "Pyth prices carry a confidence interval; a wide interval means the price is uncertain. Check `conf` against the price before using it."
+  },
+  {
+   "t": "Vectors need space.",
+   "body": "`InstantWinGame` holds three vectors in a fixed-size account. Writing longer vectors than the space allows fails with `AccountDidNotSerialize` (3004). Size for the maximum or realloc."
+  },
+  {
+   "t": "`#[instruction]` types must match.",
+   "body": "`AddGame` declares `symbol: String` while the handler takes `Vec<String>`. Anchor decodes the attribute from the same instruction bytes, so the mismatch reads the wrong data; keep the two identical."
+  }
+ ],
+ "exercise": {
+  "h": "inspect the oracle checks",
+  "steps": [
+   "Open [the ZeroAI console](/dapps/zeroai/) on Devnet and list **Vault** accounts. Note the admin and six feed addresses.",
+   "Open the BTC feed address in the explorer and note its owner program and last update time.",
+   "List **InstantWinGame** accounts and read `closeprice` for the lab game.",
+   "Run `addgame` from your own wallet with the lab vault, symbols `[\"BTC\"]` and price `[1]`, filling the six feed addresses from the vault."
+  ],
+  "expect": [
+   "The feed accounts are owned by `gSbePebfvPy7tRqimPoVecS2UsBvYv46ynrzWocc92s`, the owner `PriceFeed::owner()` returns, and have not been updated recently.",
+   "The lab game’s `closeprice` is six zeros because every feed was older than 60 seconds.",
+   "Your `addgame` fails with `ConstraintHasOne` (2001): you are not the vault’s admin."
+  ],
+  "stretch": "Rewrite the loop in `add_game` to return a `PythOffline` error on the first stale feed and decide whether one stale asset should block the whole game."
+ },
+ "check": [
+  {
+   "q": "What does implementing `Owner` for `PriceFeed` achieve?",
+   "a": "`Account<PriceFeed>` then checks the account is owned by the Pyth oracle program before deserialising it, so fake price accounts are rejected."
+  },
+  {
+   "q": "Why pin feeds with `address = vault.btc_feed` as well?",
+   "a": "Owner checks only prove the account is Pyth data; the address check proves it is the right asset’s feed."
+  },
+  {
+   "q": "What does `get_price_no_older_than(now, 60)` return for an old feed, and what does the program do?",
+   "a": "`None`; the program stores 0 for that asset instead of failing."
+  },
+  {
+   "q": "Why can the program never write to a `PriceFeed` account?",
+   "a": "Its `try_serialize` always returns an error, and the account is owned by Pyth anyway."
+  }
+ ]
+}
