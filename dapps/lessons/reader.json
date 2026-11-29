@@ -1,0 +1,303 @@
+{
+  "_doc": "Curriculum order and reader-only copy for scripts/lesson_reader.py. Modules list lessons in teaching order. Guided lessons not listed in any module are appended to the last elective module automatically. 'lessons' holds per-lesson additions where the lesson JSON has no objectives/prereqs/assessment (foundations are generated elsewhere).",
+  "course": {
+    "title": "The Solana Core Path",
+    "intro": "Numbered modules that take you from your first signed transaction to reading and fixing real programs. Every lesson after Module 1 is built on an app running on Solana devnet, so you can run it, read its code and check the result on the explorer."
+  },
+  "modules": [
+    {
+      "id": "foundations",
+      "title": "Foundations",
+      "level": "Start here",
+      "blurb": "Transactions, accounts, instructions and failures: the runtime model every later lesson assumes.",
+      "slugs": [
+        "first-transaction",
+        "accounts-ownership",
+        "instructions-programs",
+        "transaction-atomicity",
+        "transaction-failures",
+        "application-state",
+        "protecting-state-transitions"
+      ]
+    },
+    {
+      "id": "stage-1",
+      "stage": 1,
+      "level": "Beginner"
+    },
+    {
+      "id": "stage-2",
+      "stage": 2,
+      "level": "Intermediate"
+    },
+    {
+      "id": "stage-3",
+      "stage": 3,
+      "level": "Advanced"
+    },
+    {
+      "id": "agent-identity",
+      "title": "Agent identity, registries and reputation",
+      "level": "Elective",
+      "blurb": "How agents get an on-chain identity, credentials, names and a reputation other programs can read.",
+      "slugs": [
+        "agenttrust",
+        "agent-bazaar",
+        "hydra",
+        "said",
+        "nomad-passport",
+        "vouch",
+        "agent-reputation",
+        "verifiagent",
+        "moltguild",
+        "guild-protocol",
+        "chai-sol",
+        "qvac-marketplace"
+      ]
+    },
+    {
+      "id": "agent-payments",
+      "title": "Escrow, payments and settlement",
+      "level": "Elective",
+      "blurb": "Moving value safely between people and agents: escrows, bounties, payment channels and milestone releases.",
+      "slugs": [
+        "agentescrow",
+        "pact-escrow",
+        "lattice-escrow",
+        "escrowagent",
+        "reddi-escrow",
+        "prize-escrow",
+        "atlantid-programs",
+        "veedor",
+        "trustrail-pipelines",
+        "solagents-commerce",
+        "forge-agent-bounty",
+        "bountygraph",
+        "agent-protocol",
+        "agentfund",
+        "lobsterpay",
+        "agentspay",
+        "solclaw",
+        "pincerpay",
+        "agentpay-conduit",
+        "agentpay-zk",
+        "otomat",
+        "covenant"
+      ]
+    },
+    {
+      "id": "agent-guardrails",
+      "title": "Guardrails, oracles and disputes",
+      "level": "Elective",
+      "blurb": "Spending limits, policy checks, oracle feeds and dispute resolution for programs that act on behalf of someone else.",
+      "slugs": [
+        "allowance-solana",
+        "agentwallet",
+        "seedless-agent-wallet",
+        "agent-firewall",
+        "sentinel-ai",
+        "aegis",
+        "agent-fuel",
+        "agentvault",
+        "equxi",
+        "agent-court",
+        "solana-llm-oracle",
+        "sibyl-oracle",
+        "agentalpha",
+        "orrery"
+      ]
+    },
+    {
+      "id": "debug",
+      "title": "Debug laboratory",
+      "level": "Challenge",
+      "challenges": true,
+      "blurb": "Deployed apps where a named flow does not complete. Reproduce the failure, find the cause in the code and write the fix."
+    },
+    {
+      "id": "products",
+      "title": "Product tracks",
+      "level": "Project",
+      "previews": true,
+      "blurb": "Production protocols running as Sol.College devnet forks. Walkthroughs are being written; the apps are live now."
+    }
+  ],
+  "lessons": {
+    "first-transaction": {
+      "learn": [
+        "Read a wallet request and confirm network, sender, recipient, amount and fee payer before you sign.",
+        "Tell a submitted transaction from an executed one, and executed from finalized.",
+        "Reconcile balances afterwards: the transfer amount plus the fee, nothing else."
+      ],
+      "prereqs": [
+        "A browser wallet such as Phantom or Solflare switched to Devnet.",
+        "No code needed for this lesson."
+      ],
+      "know": "If you have used a bank transfer: the signature is your authorisation, the fee is paid by the fee payer whether or not the transfer succeeds, and 'finalized' is the point where the bank can no longer reverse it.",
+      "check": [
+        {
+          "q": "Your wallet shows a transfer request on Mainnet, but the lesson asked for Devnet. What do you do?",
+          "a": "Reject it. A signature authorises exactly what is in the message, including the network the wallet will submit to. Fix the wallet network first, then request again."
+        },
+        {
+          "q": "The explorer shows your signature at the processed commitment level. Is the transfer final?",
+          "a": "No. Processed means a validator has executed it in a block that may still be skipped. Confirmed means a supermajority voted on that block; finalized means 31+ further confirmed blocks were built on it and it will not be rolled back."
+        },
+        {
+          "q": "You sent 0.5 SOL and your balance dropped by 0.500005 SOL. Where did the extra go?",
+          "a": "That is the transaction fee: 5,000 lamports per signature (0.000005 SOL) for a single-signer transfer, plus any priority fee you set. It is charged to the fee payer."
+        }
+      ]
+    },
+    "accounts-ownership": {
+      "learn": [
+        "Describe any account by its address, owner program, lamports, data length and executable flag.",
+        "Separate the runtime owner (the program allowed to change the account) from an application-level authority field.",
+        "Predict who must sign before a given account can change."
+      ],
+      "prereqs": [
+        "[Lesson 1.1: Your first Solana transaction](/lessons/first-transaction/)."
+      ],
+      "know": "On Ethereum a contract keeps its own storage. On Solana, code and state live in separate accounts: a program is stateless and is handed the accounts it may read or write in every instruction.",
+      "check": [
+        {
+          "q": "What does the executable flag on an account tell you?",
+          "a": "That the account is a program the runtime can invoke. With the upgradeable BPF loader, the program account is executable and points to a separate program-data account that holds the bytecode and the upgrade authority. State the program manages lives in other, non-executable accounts."
+        },
+        {
+          "q": "A program owns a profile account that stores an update_authority. A random wallet sends an update. What stops it?",
+          "a": "Only the program's own code. The runtime guarantees that just the owner program can write the account, but it is the program that must require update_authority to be a signer. If that check is missing, any wallet can change the profile through the program."
+        },
+        {
+          "q": "Which program can debit lamports from or write data into an account?",
+          "a": "Only the account's owner program can modify its data or debit its lamports. Anyone can credit lamports to it. A System Program account (a normal wallet) can only be debited with that wallet's signature."
+        }
+      ]
+    },
+    "instructions-programs": {
+      "learn": [
+        "Name the three parts of an instruction: program ID, account list and instruction data.",
+        "Explain what the signer and writable flags grant, and what they do not.",
+        "Trace an intended action to the exact account changes it should cause."
+      ],
+      "prereqs": [
+        "[Lesson 1.2: Accounts, ownership and authority](/lessons/accounts-ownership/)."
+      ],
+      "know": "An instruction is close to a function call with every piece of storage it touches passed in as an argument. Listing the accounts up front is what lets Solana run non-overlapping transactions in parallel.",
+      "check": [
+        {
+          "q": "An instruction marks your wallet as writable but not as a signer. Can the program take SOL from it?",
+          "a": "No. Writable allows the account to be changed, but debiting a System-owned account requires its signature. Without the signer flag the System Program will refuse the transfer."
+        },
+        {
+          "q": "Where does the program learn which action you want, for example 'update profile' versus 'delete profile'?",
+          "a": "From the instruction data. Anchor programs put an 8-byte discriminator (the first 8 bytes of sha256(\"global:<instruction_name>\")) at the start, followed by the serialised arguments."
+        },
+        {
+          "q": "Why must every account an instruction touches be listed before it runs?",
+          "a": "The runtime loads and locks exactly those accounts. Transactions whose writable sets do not overlap can execute in parallel, and a program cannot reach an account that was not passed in."
+        }
+      ]
+    },
+    "transaction-atomicity": {
+      "learn": [
+        "List a transaction's instructions in the order they execute.",
+        "Predict the final state when a later instruction fails: everything rolls back.",
+        "Explain why the fee is still charged when the transaction fails."
+      ],
+      "prereqs": [
+        "[Lesson 1.3: Instructions and programs](/lessons/instructions-programs/)."
+      ],
+      "know": "A transaction behaves like a database transaction with BEGIN and COMMIT around every instruction in it. Two separate transactions get no such guarantee.",
+      "check": [
+        {
+          "q": "Instruction 1 updates your profile, instruction 2 in the same transaction fails. What is the profile afterwards?",
+          "a": "Unchanged. A transaction is atomic: if any instruction fails, every state change from earlier instructions is discarded."
+        },
+        {
+          "q": "Does the fee payer still pay when the transaction fails during execution?",
+          "a": "Yes. The base fee (and any priority fee) is charged once the transaction is processed, whether or not it succeeds. The account changes are rolled back, the fee is not."
+        },
+        {
+          "q": "You split the same two steps into two transactions. What new failure becomes possible?",
+          "a": "A half-finished state: the first can land and the second fail or expire, leaving step 1 applied without step 2. Your client then has to detect and reconcile that."
+        }
+      ]
+    },
+    "transaction-failures": {
+      "learn": [
+        "Locate where a failure happened: wallet rejection, preflight simulation, execution, or not yet observed.",
+        "Read a program error and its logs to find the failing check.",
+        "Recover without blindly resending a transaction that may already have landed."
+      ],
+      "prereqs": [
+        "[Lesson 1.4: When one transaction contains several instructions](/lessons/transaction-atomicity/)."
+      ],
+      "know": "This is the blockchain version of an HTTP request that timed out: the server may or may not have processed it, so you check before you retry.",
+      "check": [
+        {
+          "q": "Your wallet says the transaction failed simulation. Did anything happen on-chain?",
+          "a": "No. Preflight simulation runs before submission; a simulation failure means the transaction was never sent, so no fee was charged and no state changed."
+        },
+        {
+          "q": "The client timed out waiting for confirmation. Should you sign and send the action again straight away?",
+          "a": "No. Look up the original signature first. It may have landed. If its blockhash has expired (after about 150 blocks) and it is not found, it can no longer land and a fresh attempt is safe."
+        },
+        {
+          "q": "A failed transaction's logs end with 'custom program error: 0x1771'. What is your next step?",
+          "a": "Convert the code to decimal (6001) and look it up in the program's IDL or error enum. In Anchor, custom errors start at 6000, so this is the second error defined by the program."
+        }
+      ]
+    },
+    "application-state": {
+      "learn": [
+        "Keep observed account data, the user's draft and a pending request apart in your client.",
+        "Read an account with an explicit commitment and note the slot the read came from.",
+        "Re-read after a successful transaction instead of assuming the write applied."
+      ],
+      "prereqs": [
+        "[Lesson 1.5: When transactions fail](/lessons/transaction-failures/)."
+      ],
+      "know": "Think of the chain as a remote database your UI caches. The cache is a snapshot at a slot, not the truth, and an optimistic update is a guess until you read it back.",
+      "check": [
+        {
+          "q": "Your app shows a value read at 'processed'. A user makes a decision based on it. What is the risk?",
+          "a": "The block it came from can still be skipped, so the value may never become final. For decisions that matter, read at confirmed or finalized and show the slot."
+        },
+        {
+          "q": "The transaction succeeded but the UI still shows the old value. Why can this happen?",
+          "a": "The read may have been served by an RPC node that had not yet seen the block, or at a lower commitment than the confirmation you waited for. Re-read at the same or higher commitment, and use minContextSlot if your client supports it."
+        },
+        {
+          "q": "Why keep the draft separate from the last observed account data?",
+          "a": "So a failed or pending write never overwrites what the chain actually holds, and the user's unsaved input survives a refresh of the observed state."
+        }
+      ]
+    },
+    "protecting-state-transitions": {
+      "learn": [
+        "Show how two clients reading the same state can overwrite each other.",
+        "Enforce an expected revision inside the program so stale writes fail.",
+        "Keep authority checks and revision checks separate and both required."
+      ],
+      "prereqs": [
+        "[Lesson 1.6: Read and write application state](/lessons/application-state/)."
+      ],
+      "know": "This is optimistic concurrency control, the same idea as an ETag or a version column in a SQL UPDATE ... WHERE version = ?.",
+      "check": [
+        {
+          "q": "Two edits are both built from revision 7. With an expected-revision check in the program, what happens?",
+          "a": "The first to execute succeeds and moves the account to revision 8. The second still expects 7, so the program rejects it and the client must re-read and ask the user to reapply."
+        },
+        {
+          "q": "Can the client do this check instead of the program?",
+          "a": "No. Clients can be modified or race each other. Only a check inside the program, run atomically with the write, guarantees a stale request cannot apply."
+        },
+        {
+          "q": "If the revision matches, is the update allowed?",
+          "a": "Only if the authority check also passes. The revision check prevents stale writes; it says nothing about who is allowed to write. Both must hold."
+        }
+      ]
+    }
+  }
+}
