@@ -1,0 +1,131 @@
+{
+ "learn": [
+  "Read a policy gate that checks frozen state, reputation, amount, receiver and a high-value tier before a transfer.",
+  "Predict what happens to state written just before a handler returns an error, and why a circuit breaker built that way never trips.",
+  "See why a guardrail is advisory when the agent signs a transfer from its own wallet.",
+  "Explain how per-success reputation can be farmed."
+ ],
+ "prereqs": [
+  "Foundations 1.4 (transaction atomicity) is essential for this lesson.",
+  "Lesson 7.4 (Agent Firewall) for comparison with a custodial guard.",
+  "A Devnet wallet with about 0.02 SOL and a second address to use as the allowed receiver."
+ ],
+ "know": "If you have written a database transaction that logs a failed attempt and then rolls back: the log row disappears with the rollback. A Solana transaction behaves the same way. Any account change made before `return Err(...)` is discarded with everything else.",
+ "concepts": [
+  {
+   "h": "Profile, policy and the gate",
+   "body": [
+    "Each agent has a profile at `[\"agent_profile\", agent]` with a reputation score that starts at 50, counters, a failure streak and a frozen flag. Each owner has one policy at `[\"agent_policy\", owner]`: a maximum amount, a single allowed receiver, a minimum reputation and an optional high-value tier. `submit_transaction` is signed by the agent and moves SOL from the agent’s own wallet to the receiver if every gate passes, then adds 10 reputation."
+   ]
+  },
+  {
+   "h": "Rejections that cannot be recorded",
+   "body": [
+    "On each rejection path the handler increments `consecutive_failures`, may set `frozen = true`, emits an event and then returns an error. Because the instruction fails, the runtime discards all account writes and the emitted log never reaches a successful transaction. After three rejected calls the profile is unchanged: the circuit breaker cannot trip by itself. To persist a failure you must return `Ok(())` after recording it, and do the transfer only on the success path."
+   ]
+  },
+  {
+   "h": "Who holds the money",
+   "body": [
+    "The transfer is a System Program CPI from `agent` to `receiver`, authorised by the agent’s signature. The same signature lets the agent send SOL to anyone with a plain transfer that never touches this program. The policy constrains only the agent’s voluntary use of SentinelAI. Guardrails that bind a compromised agent need the funds in a program-owned account, as the firewall and allowance lessons do."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/sentinel_ai/src/`.",
+ "walk": [
+  {
+   "h": "Anyone can create a profile for any agent",
+   "path": "programs/sentinel_ai/src/instructions/initialize_agent_profile.rs",
+   "a": 11,
+   "b": 33,
+   "after": [
+    "`agent` is an unchecked key and `payer` becomes `owner`. Whoever creates the profile first controls freeze and unfreeze for that agent."
+   ],
+   "code": "#[derive(Accounts)]\npub struct InitializeAgentProfile<'info> {\n    /// The agent's profile PDA. Derived from the agent's public key.\n    #[account(\n        init,\n        payer = payer,\n        space = 8 + AgentProfile::SIZE,\n        seeds = [b\"agent_profile\", agent.key().as_ref()],\n        bump\n    )]\n    pub agent_profile: Account<'info, AgentProfile>,\n\n    /// The agent whose profile is being created.\n    /// CHECK: Any valid public key can be an agent. This is the key used for PDA derivation.\n    pub agent: AccountInfo<'info>,\n\n    /// The account paying for the profile's rent.\n    #[account(mut)]\n    pub payer: Signer<'info>,\n\n    /// System program for creating accounts.\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "The policy is found through the profile’s owner",
+   "path": "programs/sentinel_ai/src/instructions/submit_transaction.rs",
+   "a": 12,
+   "b": 40,
+   "code": "#[derive(Accounts)]\npub struct SubmitTransaction<'info> {\n    /// Agent profile PDA (mutable — reputation and counters are updated).\n    #[account(\n        mut,\n        seeds = [b\"agent_profile\", agent.key().as_ref()],\n        bump = agent_profile.bump\n    )]\n    pub agent_profile: Account<'info, AgentProfile>,\n\n    /// Agent policy PDA (read-only — used for validation only).\n    #[account(\n        seeds = [b\"agent_policy\", agent_profile.owner.as_ref()],\n        bump = agent_policy.bump\n    )]\n    pub agent_policy: Account<'info, AgentPolicy>,\n\n    /// The agent submitting the transaction. Must sign.\n    #[account(mut)]\n    pub agent: Signer<'info>,\n\n    /// The receiver of the SOL transfer.\n    /// CHECK: Validated against the policy's allowed_receiver.\n    #[account(mut)]\n    pub receiver: AccountInfo<'info>,\n\n    /// System program — required for CPI SOL transfer.\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "A rejection that writes, then fails",
+   "path": "programs/sentinel_ai/src/instructions/submit_transaction.rs",
+   "a": 138,
+   "b": 174,
+   "after": [
+    "Every line above `return Err(...)` that changes `profile` is rolled back. Only the program logs from `msg!` survive in the failed transaction’s metadata, which the explorer still shows."
+   ],
+   "code": "    // ── Step 3: Policy Gate — Amount Check ──────────────────────────────\n    // Property 6: If amount > max_amount → reject, no state change\n    if amount > policy.max_amount {\n        profile.total_transactions = profile.total_transactions.saturating_add(1);\n        // Circuit breaker: increment consecutive failures\n        profile.consecutive_failures = profile.consecutive_failures.saturating_add(1);\n        if profile.consecutive_failures >= AgentProfile::CIRCUIT_BREAKER_THRESHOLD {\n            profile.frozen = true;\n            msg!(\n                \"SentinelAI: ⚠️ CIRCUIT BREAKER TRIPPED — agent {} frozen after {} consecutive failures\",\n                profile.agent_pubkey,\n                profile.consecutive_failures\n            );\n            emit!(CircuitBreakerTripped {\n                agent: profile.agent_pubkey,\n                consecutive_failures: profile.consecutive_failures,\n                timestamp: Clock::get()?.unix_timestamp,\n            });\n        }\n\n        msg!(\n            \"SentinelAI: REJECTED — amount {} exceeds max {}\",\n            amount,\n            policy.max_amount\n        );\n\n        emit!(TransactionProcessed {\n            agent: profile.agent_pubkey,\n            status: \"rejected\".to_string(),\n            amount,\n            reason: format!(\"Amount {} exceeds max {}\", amount, policy.max_amount),\n            new_reputation: profile.reputation_score,\n            timestamp: Clock::get()?.unix_timestamp,\n        });\n\n        return Err(SentinelError::AmountExceedsMax.into());\n    }"
+  },
+  {
+   "h": "The success path",
+   "path": "programs/sentinel_ai/src/instructions/submit_transaction.rs",
+   "a": 249,
+   "b": 276,
+   "code": "    // ── Step 6: CPI SOL Transfer ────────────────────────────────────────\n    // Property 7: Execute the transfer via System Program CPI\n    let cpi_ctx = CpiContext::new(\n        ctx.accounts.system_program.to_account_info(),\n        system_program::Transfer {\n            from: ctx.accounts.agent.to_account_info(),\n            to: ctx.accounts.receiver.to_account_info(),\n        },\n    );\n\n    system_program::transfer(cpi_ctx, amount).map_err(|_| SentinelError::TransferFailed)?;\n\n    // ── Step 7: Update Reputation and Counters ──────────────────────────\n    // Property 7: Successful tx → reputation += 10, counters += 1\n    // Property 22: Reset consecutive_failures on success\n    let old_score = profile.reputation_score;\n    profile.reputation_score = profile\n        .reputation_score\n        .saturating_add(AgentProfile::REPUTATION_INCREMENT);\n    profile.successful_transactions = profile\n        .successful_transactions\n        .saturating_add(1);\n    profile.total_transactions = profile\n        .total_transactions\n        .saturating_add(1);\n\n    // Circuit breaker: reset failures on success\n    profile.consecutive_failures = 0;"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "The circuit breaker never trips.",
+   "body": "Failure counters and `frozen = true` are written on paths that return `Err`, so they are reverted. Only `freeze_agent` by the owner can freeze. Record the failure and return `Ok(())`, or count failures off chain from logs.",
+   "security": true
+  },
+  {
+   "t": "Advisory, not custodial.",
+   "body": "The agent signs a transfer from its own balance. A compromised agent bypasses SentinelAI with an ordinary System Program transfer.",
+   "security": true
+  },
+  {
+   "t": "Reputation farming.",
+   "body": "Each approved call adds 10, and `amount` can be 0. An agent reaches the high-value tier with a few zero-lamport transfers to the allowed receiver.",
+   "security": true
+  },
+  {
+   "t": "Profile squatting.",
+   "body": "`initialize_agent_profile` lets anyone create the profile for any agent key and become its owner.",
+   "security": true
+  },
+  {
+   "t": "Decay uses slots as days.",
+   "body": "`SLOTS_PER_DAY = 216,000` assumes 400 ms slots. Actual slot times vary, so decay drifts from wall-clock days."
+  }
+ ],
+ "exercise": {
+  "h": "watch a rejection roll back",
+  "steps": [
+   "Open [the SentinelAI console](/dapps/sentinel-ai/), choose Devnet and connect. Run `initialize_agent_profile` with `agent` = your own wallet address.",
+   "Run `set_policy`: `max_amount` 5000000, `allowed_receiver` your second address, `min_reputation` 0, `private_mode` false, `high_value_threshold` 3000000, `high_value_min_reputation` 70.",
+   "Run `submit_transaction` with `amount` 1000000 and the receiver address. List **AgentProfile** accounts: reputation 60, `consecutiveFailures` 0.",
+   "Run `submit_transaction` with `amount` 4000000 three times. Each fails with `HighValueReputationInsufficient`.",
+   "List the profile again. Then open one failed transaction in the explorer and read its program logs."
+  ],
+  "expect": [
+   "After three rejections the profile still shows `consecutiveFailures: 0`, `frozen: false` and reputation 60: every write was rolled back.",
+   "The explorer’s log for the failed transaction still shows the `SentinelAI:` messages, because logs are kept even when the transaction fails.",
+   "One more approved 1,000,000-lamport call raises reputation to 70, after which the 4,000,000 call succeeds."
+  ],
+  "stretch": "Rewrite the amount gate so the failure persists: what must the function return, and where must the transfer move?"
+ },
+ "check": [
+  {
+   "q": "`submit_transaction` sets `frozen = true` and then returns `AmountExceedsMax`. Is the agent frozen afterwards?",
+   "a": "No. The instruction failed, so the runtime discarded every account change in the transaction, including the frozen flag and the failure counter."
+  },
+  {
+   "q": "Why can a compromised agent ignore SentinelAI’s policy?",
+   "a": "The SOL being protected sits in the agent’s own wallet, and the agent’s signature alone authorises a System Program transfer to any address without calling SentinelAI."
+  },
+  {
+   "q": "How does an agent raise its reputation from 50 to 70 cheaply?",
+   "a": "Two approved `submit_transaction` calls with `amount` 0 to the allowed receiver, each adding 10. The cost is only transaction fees."
+  },
+  {
+   "q": "Which accounts determine the policy applied to an agent’s transfer?",
+   "a": "The profile at `[\"agent_profile\", agent]` names the owner, and the policy is the PDA `[\"agent_policy\", profile.owner]`. Whoever created the profile chose that owner."
+  }
+ ]
+}

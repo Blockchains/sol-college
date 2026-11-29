@@ -1,0 +1,142 @@
+{
+ "learn": [
+  "Separate three roles that are often merged: the identity a record describes (`agent`), the key allowed to change it (`authority`) and the key that pays rent (`payer`).",
+  "Size a variable-length account with `#[derive(InitSpace)]` and `#[max_len]`, and back the limits with explicit `require!` checks.",
+  "Use `has_one`, stored bumps and `close` to make update and revocation safe.",
+  "Design an off-chain check a service runs against an on-chain permission record."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.7 (protecting state transitions).",
+  "Phantom or Solflare on Devnet with about 0.02 SOL (the passport rent is about 0.0185 SOL and is refunded on close).",
+  "A second public key to act as the agent identity; any address you control or generate works, it never signs."
+ ],
+ "know": "If you have issued OAuth client credentials: the agent is the client ID, the scopes list is what that client may do, and the authority is the admin who can edit or revoke the client. The difference is that the record is public and any service can read it without calling your server.",
+ "concepts": [
+  {
+   "h": "Identity, authority and payer are different keys",
+   "body": [
+    "The passport lives at `[\"passport\", agent]`, so anyone who knows an agent’s public key can find its passport. The agent key never signs: if an agent runtime is compromised, its key cannot rewrite its own permissions. Edits require the separate `authority`, which is stored in the account and checked with `has_one`.",
+    "A third key, `payer`, funds the rent. It can be the authority itself, or a sponsor so a user can hold the authority with a zero balance. The payer gains no rights over the passport."
+   ]
+  },
+  {
+   "h": "Bounded vectors of strings",
+   "body": [
+    "`permissions: Vec<String>` is sized with `#[max_len(32, 64)]`: up to 32 entries of up to 64 bytes. `InitSpace` turns that into 4 + 32 × (4 + 64) = 2,180 bytes for the vector, and the whole account is 8 + 2,330 = 2,338 bytes. Space is reserved for the maximum at creation, so later updates never need `realloc`.",
+    "`max_len` only sizes the account; it does not validate input. The program therefore checks count, emptiness and length itself with named errors, and a compile-time `assert!` keeps the literal `max_len` values in step with the named constants."
+   ]
+  },
+  {
+   "h": "Full-set writes and revocation by closing",
+   "body": [
+    "`update_permissions` replaces the whole list instead of adding or removing one scope. Two clients sending the same update leave the same result, and no update can be half-applied. Revocation is `close_passport`: Anchor zeroes the account, returns its lamports to the authority and assigns it back to the System Program, so a later read finds no account. A verifier should treat a missing passport as no permissions."
+   ]
+  }
+ ],
+ "walk_intro": "Files are under `programs/agent-passport/src/` (Anchor 0.31.1).",
+ "walk": [
+  {
+   "h": "Create: the agent is an argument, not a signer",
+   "body": [
+    "`#[instruction(agent: Pubkey)]` makes the first instruction argument available to the seeds. `authority` and `payer` both sign; only `payer` is `mut` because only its balance changes."
+   ],
+   "path": "programs/agent-passport/src/contexts.rs",
+   "a": 19,
+   "b": 42,
+   "code": "#[derive(Accounts)]\n#[instruction(agent: Pubkey)]\npub struct InitializePassport<'info> {\n    /// Owner authority: stored as the passport authority and the only signer\n    /// allowed to update/close later. Pays NO rent, so it may hold zero SOL.\n    pub authority: Signer<'info>,\n\n    /// Rent + fee payer. Equals `authority` for a local/dev owner, or a separate\n    /// sponsor key for an embedded owner. Funds the account; never the authority.\n    #[account(mut)]\n    pub payer: Signer<'info>,\n\n    /// Passport PDA, seeded by the agent identity pubkey.\n    #[account(\n        init,\n        payer = payer,\n        space = 8 + Passport::INIT_SPACE,\n        seeds = [PASSPORT_SEED, agent.as_ref()],\n        bump,\n    )]\n    pub passport: Account<'info, Passport>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Layout and bounds",
+   "path": "programs/agent-passport/src/state.rs",
+   "a": 12,
+   "b": 62,
+   "after": [
+    "`label.len()` counts bytes, not characters, so a 64-character label with accented letters can fail `LabelTooLong`. Clients should measure with `new TextEncoder().encode(s).length`."
+   ],
+   "code": "#[account]\n#[derive(InitSpace)]\npub struct Passport {\n    /// Schema version (starts at 1; bump on layout change).\n    pub version: u8,\n    /// Canonical PDA bump, stored so update/close re-validate against it.\n    pub bump: u8,\n    /// Owner wallet permitted to edit/close (and that paid the rent).\n    pub authority: Pubkey,\n    /// Agent identity pubkey — the PDA seed. Identity-only; never signs writes.\n    pub agent: Pubkey,\n    /// Human-readable label.\n    #[max_len(64)]\n    pub label: String,\n    /// Capability scopes. Count <= MAX_PERMISSIONS, each <= MAX_SCOPE_LEN bytes.\n    #[max_len(32, 64)]\n    pub permissions: Vec<String>,\n    /// Creation time, Unix SECONDS.\n    pub created_at: i64,\n    /// Last update time, Unix SECONDS.\n    pub updated_at: i64,\n}\n\n// The `#[max_len(..)]` attributes above must be literals, so guard them against\n// the named constants at compile time — changing a constant without updating the\n// literal is a hard compile error rather than a silent layout/bounds mismatch.\nconst _: () = {\n    assert!(MAX_LABEL_LEN == 64);\n    assert!(MAX_PERMISSIONS == 32);\n    assert!(MAX_SCOPE_LEN == 64);\n};\n\n/// Reject an over-long label.\npub fn validate_label(label: &str) -> Result<()> {\n    require!(label.len() <= MAX_LABEL_LEN, PassportError::LabelTooLong);\n    Ok(())\n}\n\n/// Reject too many scopes, empty scopes, or over-long scopes. The program is the\n/// hard boundary for *bounds*; the *namespace allowlist* is off-chain SDK policy.\npub fn validate_permissions(permissions: &[String]) -> Result<()> {\n    require!(\n        permissions.len() <= MAX_PERMISSIONS,\n        PassportError::TooManyPermissions\n    );\n    for scope in permissions {\n        require!(!scope.is_empty(), PassportError::EmptyScope);\n        require!(scope.len() <= MAX_SCOPE_LEN, PassportError::ScopeTooLong);\n    }\n    Ok(())\n}"
+  },
+  {
+   "h": "Update and close re-derive the PDA from stored data",
+   "body": [
+    "Both contexts check `has_one = authority`, recompute the address from `passport.agent` and use the stored `bump` instead of searching for it again, which costs less compute and pins the canonical bump."
+   ],
+   "path": "programs/agent-passport/src/contexts.rs",
+   "a": 44,
+   "b": 74,
+   "code": "#[derive(Accounts)]\npub struct UpdatePermissions<'info> {\n    /// Must equal the passport's stored authority.\n    pub authority: Signer<'info>,\n\n    /// Re-derived from the stored agent seed + stored canonical bump.\n    #[account(\n        mut,\n        has_one = authority @ PassportError::Unauthorized,\n        seeds = [PASSPORT_SEED, passport.agent.as_ref()],\n        bump = passport.bump,\n    )]\n    pub passport: Account<'info, Passport>,\n}\n\n#[derive(Accounts)]\npub struct ClosePassport<'info> {\n    /// Receives the refunded rent; must equal the passport's stored authority.\n    #[account(mut)]\n    pub authority: Signer<'info>,\n\n    /// Closing the account IS revocation: afterwards the PDA read returns nothing.\n    #[account(\n        mut,\n        has_one = authority @ PassportError::Unauthorized,\n        close = authority,\n        seeds = [PASSPORT_SEED, passport.agent.as_ref()],\n        bump = passport.bump,\n    )]\n    pub passport: Account<'info, Passport>,\n}"
+  },
+  {
+   "h": "Handlers validate first, then write",
+   "path": "programs/agent-passport/src/lib.rs",
+   "a": 63,
+   "b": 90,
+   "after": [
+    "Every change emits an event. Events are written to the transaction log, so an indexer can rebuild a passport’s history even after it is closed."
+   ],
+   "code": "    pub fn update_permissions(\n        ctx: Context<UpdatePermissions>,\n        label: Option<String>,\n        permissions: Vec<String>,\n    ) -> Result<()> {\n        if let Some(ref l) = label {\n            validate_label(l)?;\n        }\n        validate_permissions(&permissions)?;\n\n        let now = Clock::get()?.unix_timestamp;\n        let passport = &mut ctx.accounts.passport;\n        if let Some(l) = label {\n            passport.label = l;\n        }\n        passport.permissions = permissions.clone();\n        passport.updated_at = now;\n\n        emit!(PassportUpdated {\n            passport: passport.key(),\n            authority: passport.authority,\n            agent: passport.agent,\n            label: passport.label.clone(),\n            permissions,\n            updated_at: now,\n        });\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Scopes are strings, not enforcement.",
+   "body": "The program stores `pay:usdc<=5` but nothing on chain parses or enforces it. A payment program that trusts the passport has to read it and apply the limit itself, or the scope is decoration.",
+   "security": true
+  },
+  {
+   "t": "Anyone can claim a passport for any agent key first.",
+   "body": "`initialize_passport` takes `agent` as a plain argument and does not require the agent to sign. Whoever creates the PDA first becomes its authority, so a squatter can occupy the passport address for your agent. A verifier must check that `authority` is the operator it expects, not merely that a passport exists.",
+   "security": true
+  },
+  {
+   "t": "Closed then re-created.",
+   "body": "After `close_passport` the address is free again and any wallet can initialise it with a new authority. Cache-based verifiers should re-read, and compare `created_at` and `authority`, rather than trusting an earlier read.",
+   "security": true
+  },
+  {
+   "t": "Stale reads.",
+   "body": "Read the passport at `confirmed` or `finalized` commitment before granting anything valuable; a `processed` read can reflect a block that is later skipped."
+  },
+  {
+   "t": "Byte limits.",
+   "body": "Limits count UTF-8 bytes. An emoji is 4 bytes, so 16 emoji fill a 64-byte scope."
+  }
+ ],
+ "exercise": {
+  "h": "issue a passport, then edit and revoke it from a script",
+  "intro": [
+   "Creating a passport works in the console. Updating and closing need the script recipe in step 4, which later lessons reuse."
+  ],
+  "steps": [
+   "Open [the Nomad Passport console](/dapps/nomad-passport/), choose Devnet and connect. Pick an agent public key (for example a second wallet address).",
+   "Open `initialize_passport`. Enter the agent key, label `research bot`, permissions `[\"read:web\",\"pay:usdc<=5\"]`, leave `payer` empty so your wallet pays, and send. Click **List Passport accounts** and check `authority` is your wallet and `permissions` has two entries.",
+   "Run `initialize_passport` again for a different agent key with one scope of 70 characters, and read the error.",
+   "Some instructions take a PDA whose seeds come from that same account’s data (here `passport.agent`). Anchor’s client cannot derive such an address before it has fetched the account, so the Sol.College console leaves the field locked and cannot send them. Run them from a short script instead: `npm i @coral-xyz/anchor@0.30.1`, create a file wallet with `solana-keygen new -o lab.json` and fund it at faucet.solana.com, then in an ES module: `import * as anchor from '@coral-xyz/anchor'; const idl = await (await fetch('https://sol.college/dapps/nomad-passport/idl.json')).json(); const program = new anchor.Program({...idl, address: 'AgA9gwXupjKR9XjZWyHGXYrQiWtqCyzHLspTKj2FFtR3'}, anchor.AnchorProvider.local('https://api.devnet.solana.com'));` and pass the account yourself with `.accountsPartial({ passport })`. Run it with `ANCHOR_WALLET=lab.json node script.mjs`. The same recipe works for every lesson’s program: swap the slug and program id.",
+   "With that script and the file wallet as authority, initialise a passport for a fresh agent key, then call `program.methods.updatePermissions(null, ['read:web']).accountsPartial({ passport }).rpc()` where `passport` is `PublicKey.findProgramAddressSync([Buffer.from('passport'), agent.toBuffer()], program.programId)[0]`.",
+   "Call `program.methods.closePassport().accountsPartial({ passport }).rpc()` and fetch the address again with `program.account.passport.fetchNullable(passport)`."
+  ],
+  "expect": [
+   "The 70-character scope fails with `ScopeTooLong` (custom error 6002: Anchor numbers custom errors from 6000 in declaration order).",
+   "After the update the label is unchanged, one scope remains and `updatedAt` moved while `createdAt` did not.",
+   "After closing, `fetchNullable` returns `null` and the file wallet’s balance rises by the rent paid at creation."
+  ],
+  "stretch": "Write the 10-line check a payment service would run: derive `[\"passport\", agent]`, fetch at `confirmed`, require `authority` to be a known operator, and parse `pay:usdc<=N` to cap the amount."
+ },
+ "check": [
+  {
+   "q": "Why does the agent key not sign `update_permissions`?",
+   "a": "Authority is deliberately separate from identity. If the agent’s runtime key leaks, the attacker still cannot widen its own permissions; only the stored `authority` can, enforced by `has_one = authority`."
+  },
+  {
+   "q": "The account reserves room for 32 scopes of 64 bytes. Does `#[max_len(32, 64)]` stop someone sending 33 scopes?",
+   "a": "No. `max_len` only feeds `InitSpace` to size the account. The rejection comes from `validate_permissions`, which returns `TooManyPermissions`; without it, serialisation would fail later with a generic error."
+  },
+  {
+   "q": "What does a verifier conclude when the passport PDA for an agent does not exist?",
+   "a": "That the agent holds no permissions, either because none were issued or because the authority revoked them with `close_passport`, which zeroed and closed the account."
+  },
+  {
+   "q": "Why should a verifier compare the passport’s `authority` with an expected operator key?",
+   "a": "Creation is first-come: anyone can create the passport for any agent key and become its authority. Only a known authority makes the scopes meaningful."
+  }
+ ]
+}

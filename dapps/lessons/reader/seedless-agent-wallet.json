@@ -1,0 +1,131 @@
+{
+ "learn": [
+  "Give an agent spending power without giving it a seed phrase: a vault PDA that only pays out under a stored policy.",
+  "Implement a per-transaction cap, a cooldown and a daily budget with `Clock`, and see where a fixed daily window leaks.",
+  "Move lamports out of a program-owned account with `sub_lamports` / `add_lamports` while keeping it rent-exempt.",
+  "Separate the agent key (spend under policy) from the human authority (change policy, stop, drain)."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.7 (protecting state transitions).",
+  "Lesson 7.4 (Agent Firewall) shows a weaker, per-call-only version of this idea.",
+  "A Devnet wallet with about 0.06 SOL."
+ ],
+ "know": "If you have set up a prepaid card for a teenager with a per-purchase limit and a daily limit, and kept the right to freeze it from your own app: that is this vault. The agent holds the card, you hold the app.",
+ "concepts": [
+  {
+   "h": "Two keys with different powers",
+   "body": [
+    "`create_vault` stores an `authority` (the human) and an `agent` (the bot’s hot key) in a PDA at `[\"vault\", authority, agent]`. The agent can only call `agent_withdraw`; the authority can change the policy, flip the kill switch and drain the vault back. If the agent key leaks, the attacker is bound by the policy and the authority can stop it. No seed phrase that controls the money ever reaches the agent."
+   ]
+  },
+  {
+   "h": "Three limits, three clocks",
+   "body": [
+    "`max_per_tx` caps a single withdrawal. `cooldown_seconds` requires a gap since `last_tx_time`. `max_daily` caps `daily_spent`, which resets when 86,400 seconds have passed since `last_reset`. All three use `Clock::unix_timestamp`.",
+    "The daily window is fixed, not rolling: it starts at `last_reset` and the next window begins at the first withdrawal after it expires. An agent can spend the full budget just before a reset and again just after, so the real worst case over any 24 hours is about twice `max_daily`."
+   ]
+  },
+  {
+   "h": "Paying out from a PDA",
+   "body": [
+    "The vault is owned by this program, so the program debits it directly with `sub_lamports` and credits the destination with `add_lamports`. Before paying, it computes `Rent::minimum_balance` for the account size and refuses any amount that would dip below it, because the runtime rejects a transaction that leaves a funded account below rent exemption."
+   ]
+  }
+ ],
+ "walk_intro": "One file: `programs/agent-vault/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "The vault address binds both keys",
+   "path": "programs/agent-vault/src/lib.rs",
+   "a": 197,
+   "b": 215,
+   "after": [
+    "`agent` is unchecked because it never signs here; it is only stored and used in the seeds. One authority can run several agents, each with its own vault."
+   ],
+   "code": "#[derive(Accounts)]\npub struct CreateVault<'info> {\n    #[account(mut)]\n    pub authority: Signer<'info>,\n\n    /// CHECK: Agent pubkey, does not need to sign vault creation.\n    pub agent: UncheckedAccount<'info>,\n\n    #[account(\n        init,\n        payer = authority,\n        space = 8 + AgentVault::INIT_SPACE,\n        seeds = [b\"vault\", authority.key().as_ref(), agent.key().as_ref()],\n        bump,\n    )]\n    pub vault: Account<'info, AgentVault>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Only the stored agent may withdraw",
+   "path": "programs/agent-vault/src/lib.rs",
+   "a": 228,
+   "b": 241,
+   "code": "#[derive(Accounts)]\npub struct AgentWithdraw<'info> {\n    #[account(\n        mut,\n        has_one = agent,\n    )]\n    pub vault: Account<'info, AgentVault>,\n\n    pub agent: Signer<'info>,\n\n    /// CHECK: Destination for SOL transfer, validated by caller.\n    #[account(mut)]\n    pub destination: UncheckedAccount<'info>,\n}"
+  },
+  {
+   "h": "The policy checks, in order",
+   "path": "programs/agent-vault/src/lib.rs",
+   "a": 68,
+   "b": 123,
+   "after": [
+    "Every check happens before any lamports move, and every counter uses `checked_add`. If any `require!` fails, nothing is written."
+   ],
+   "code": "    pub fn agent_withdraw(\n        ctx: Context<AgentWithdraw>,\n        amount: u64,\n    ) -> Result<()> {\n        let vault = &mut ctx.accounts.vault;\n        let now = Clock::get()?.unix_timestamp;\n\n        // Check: vault is active (kill switch)\n        require!(vault.policy.is_active, VaultError::VaultInactive);\n\n        // Check: per-transaction limit\n        require!(\n            amount <= vault.policy.max_per_tx,\n            VaultError::ExceedsPerTxLimit\n        );\n\n        // Check: cooldown period\n        if vault.policy.cooldown_seconds > 0 && vault.policy.last_tx_time > 0 {\n            let elapsed = now - vault.policy.last_tx_time;\n            require!(\n                elapsed >= vault.policy.cooldown_seconds as i64,\n                VaultError::CooldownActive\n            );\n        }\n\n        // Reset daily counter if 24h have passed\n        if now - vault.policy.last_reset >= SECONDS_PER_DAY {\n            vault.policy.daily_spent = 0;\n            vault.policy.last_reset = now;\n        }\n\n        // Check: daily limit\n        require!(\n            vault.policy.daily_spent.checked_add(amount).ok_or(VaultError::Overflow)?\n                <= vault.policy.max_daily,\n            VaultError::ExceedsDailyLimit\n        );\n\n        // Check: vault has enough balance (subtract rent-exempt minimum)\n        let vault_lamports = vault.to_account_info().lamports();\n        let rent = Rent::get()?;\n        let min_balance = rent.minimum_balance(AgentVault::INIT_SPACE + 8);\n        require!(\n            vault_lamports.saturating_sub(min_balance) >= amount,\n            VaultError::InsufficientFunds\n        );\n\n        // Transfer SOL from vault PDA to destination\n        vault.sub_lamports(amount)?;\n        ctx.accounts.destination.add_lamports(amount)?;\n\n        // Update accounting\n        vault.policy.daily_spent = vault.policy.daily_spent.checked_add(amount).ok_or(VaultError::Overflow)?;\n        vault.policy.last_tx_time = now;\n        vault.total_spent = vault.total_spent.checked_add(amount).ok_or(VaultError::Overflow)?;\n        vault.tx_count = vault.tx_count.checked_add(1).ok_or(VaultError::Overflow)?;"
+  },
+  {
+   "h": "Emergency drain",
+   "path": "programs/agent-vault/src/lib.rs",
+   "a": 171,
+   "b": 192,
+   "code": "    pub fn drain_vault(ctx: Context<DrainVault>) -> Result<()> {\n        let vault = &mut ctx.accounts.vault;\n        let rent = Rent::get()?;\n        let min_balance = rent.minimum_balance(AgentVault::INIT_SPACE + 8);\n        let vault_lamports = vault.to_account_info().lamports();\n        let drainable = vault_lamports.saturating_sub(min_balance);\n\n        require!(drainable > 0, VaultError::InsufficientFunds);\n\n        vault.sub_lamports(drainable)?;\n        ctx.accounts.destination.add_lamports(drainable)?;\n\n        // Deactivate after drain\n        vault.policy.is_active = false;\n\n        msg!(\n            \"Vault drained: {} lamports sent to {}\",\n            drainable,\n            ctx.accounts.destination.key()\n        );\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Fixed daily window.",
+   "body": "Spending `max_daily` at 23:59 of a window and again at 00:00 of the next is allowed. A rolling window (a ring of hourly buckets, or decaying spent amount) closes the gap.",
+   "security": true
+  },
+  {
+   "t": "Destination is unrestricted.",
+   "body": "A stolen agent key can withdraw to the attacker’s wallet, within the limits. Add a destination allowlist for agents that only pay known services.",
+   "security": true
+  },
+  {
+   "t": "`update_policy` can undo a stop.",
+   "body": "`is_active` is an argument of `update_policy`, so the authority can re-enable a stopped vault. That is intended, but treat the authority key as the real root of trust and keep it offline or in a multisig.",
+   "security": true
+  },
+  {
+   "t": "Anyone can deposit.",
+   "body": "`deposit` takes any `AgentVault`. That is harmless for the vault, but a client that assumes the balance came only from the authority will misreport."
+  },
+  {
+   "t": "First withdrawal skips the cooldown.",
+   "body": "The cooldown check requires `last_tx_time > 0`, so the very first withdrawal is always allowed immediately."
+  }
+ ],
+ "exercise": {
+  "h": "trip every limit, then stop and drain",
+  "steps": [
+   "Open [the Seedless Agent Wallet console](/dapps/seedless-agent-wallet/), choose Devnet and connect. Run `create_vault` with `agent` = your own address (so you can sign as the agent), `max_per_tx` 10000000, `max_daily` 25000000, `cooldown_seconds` 30.",
+   "Click **List AgentVault accounts**, copy your vault address, and run `deposit` with 50000000 lamports.",
+   "Run `agent_withdraw` for 12000000 to any destination. Then for 10000000. Then immediately again for 10000000.",
+   "Wait 30 seconds and withdraw 10000000 again, then wait and try 10000000 once more.",
+   "Run `emergency_stop`, try one more withdrawal, then run `drain_vault` with your wallet as destination."
+  ],
+  "expect": [
+   "12,000,000 fails with `ExceedsPerTxLimit`; the immediate repeat fails with `CooldownActive`.",
+   "After 20,000,000 spent, the next 10,000,000 fails with `ExceedsDailyLimit` (25,000,000 cap).",
+   "After the stop, `agent_withdraw` fails with `VaultInactive`; the drain returns everything except the rent-exempt minimum and the vault shows `isActive: false`."
+  ],
+  "stretch": "Replace `daily_spent`/`last_reset` with 24 hourly buckets and show that the 23:59/00:00 double spend no longer works."
+ },
+ "check": [
+  {
+   "q": "The agent key is stolen. What is the most the attacker can take before the authority reacts?",
+   "a": "Up to `max_daily` per window, in steps of at most `max_per_tx` separated by the cooldown, and close to twice `max_daily` if they straddle a window reset. The authority can then call `emergency_stop` or `drain_vault`."
+  },
+  {
+   "q": "Why does `agent_withdraw` compute `Rent::minimum_balance` before paying out?",
+   "a": "The vault must stay rent-exempt; the runtime rejects a transaction that leaves it with a balance below the minimum for its size. Checking first gives a clear `InsufficientFunds` error."
+  },
+  {
+   "q": "Why is the vault PDA seeded with both `authority` and `agent`?",
+   "a": "It makes the vault unique per human–agent pair, so one authority can run several agents with separate policies, and no one else can create a vault under that authority’s name."
+  },
+  {
+   "q": "How can the program debit the vault without a System Program transfer?",
+   "a": "The vault is owned by this program, and a program may reduce the lamports of accounts it owns; `sub_lamports` and `add_lamports` adjust balances directly."
+  }
+ ]
+}

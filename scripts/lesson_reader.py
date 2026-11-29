@@ -31,8 +31,15 @@ LIVE = json.load(open('dapps/live.json'))
 LV = {x['slug']: x for x in LIVE}
 PATH = json.load(open('dapps/lessons/path.json')) if os.path.exists('dapps/lessons/path.json') else {'stages': []}
 R = json.load(open('dapps/lessons/reader.json'))
-EXTRA = R.get('lessons', {})
-ASSET_V = '1'
+EXTRA = dict(R.get('lessons', {}))
+# fuller per-lesson content (dapps/lessons/reader/<slug>.json) overrides the short entries in reader.json
+CONTENT_DIR = 'dapps/lessons/reader'
+CONTENT_ERR = {}
+for _f in sorted(glob.glob(os.path.join(CONTENT_DIR, '*.json'))):
+  _slug = os.path.basename(_f)[:-5]
+  try: EXTRA[_slug] = {**EXTRA.get(_slug, {}), **json.load(open(_f))}
+  except Exception as _e: CONTENT_ERR[_slug] = f'unreadable {_f}: {_e}'
+ASSET_V = '3'
 
 _LJ = {}
 def lj(slug):
@@ -288,6 +295,70 @@ def pn_nav(it):
           + '</div>')
   return done + f'<nav class="rd-pn" aria-label="Lesson navigation" data-rd>{card(it["prev"], "prev")}{card(it["next"], "next")}</nav>'
 
+# ---------------------------------------------------------------- fuller lesson content
+def paras(body):
+  """A list of strings → <p>s; a nested list → <ul>."""
+  if isinstance(body, str): body = [body]
+  out = ''
+  for b in body or []:
+    if isinstance(b, list): out += '<ul>' + ''.join(f'<li>{md_inline(x)}</li>' for x in b) + '</ul>'
+    else: out += f'<p>{md_inline(b)}</p>'
+  return out
+
+def excerpt(it, w):
+  fork = it.get('fork') or ''
+  sha = (LV.get(it['slug']) or {}).get('commit') or ''
+  a, b = int(w['a']), int(w['b'])
+  url = f'{fork}/blob/{sha}/{w["path"]}#L{a}-L{b}' if fork and sha else fork
+  repo = fork.replace('https://github.com/', '')
+  lines = str(w.get('code') or '').split('\n')
+  body = '\n'.join(f'<span class="ln" data-n="{a + i}">{E(l)}</span>' for i, l in enumerate(lines))
+  return (f'<figure class="excerpt"><figcaption><a href="{E(url)}"><code>{E(w["path"])}</code> L{a}–L{b}</a>'
+          f' · {E(repo)} @ <code>{E(sha[:7])}</code></figcaption><pre>{body}</pre></figure>')
+
+def deep_sections(it):
+  X = EXTRA.get(it['slug'], {})
+  out = {}
+  if X.get('concepts'):
+    h = '<section class="rd-deep rd-concepts" data-rd><h2 id="concepts">The concepts</h2>'
+    for c in X['concepts']:
+      h += (f'<h3>{md_inline(c["h"])}</h3>' if c.get('h') else '') + paras(c.get('body'))
+    out['concepts'] = h + '</section>'
+  if X.get('walk'):
+    h = '<section class="rd-deep rd-walk" data-rd><h2 id="walkthrough">Code walkthrough</h2>'
+    if X.get('walk_intro'): h += paras(X['walk_intro'])
+    for w in X['walk']:
+      h += (f'<h3>{md_inline(w["h"])}</h3>' if w.get('h') else '') + paras(w.get('body')) + excerpt(it, w) + paras(w.get('after'))
+    out['walk'] = h + '</section>'
+  if X.get('pitfalls'):
+    li = ''.join(f'<li class="{"rd-sec" if p.get("security") else ""}">' + ('<span class="rd-tag">Security</span> ' if p.get('security') else '')
+                 + f'<b>{md_inline(p["t"])}</b> {md_inline(p["body"])}</li>' for p in X['pitfalls'])
+    out['pitfalls'] = f'<section class="rd-deep rd-pits" data-rd><h2 id="pitfalls">Pitfalls and security notes</h2><ul>{li}</ul></section>'
+  ex = X.get('exercise')
+  if ex:
+    h = f'<section class="rd-deep rd-hands" data-rd><h2 id="hands-on">Hands-on: {md_inline(ex.get("h") or "on the live devnet app")}</h2>'
+    h += paras(ex.get('intro'))
+    h += '<ol>' + ''.join(f'<li>{md_inline(x)}</li>' for x in ex.get('steps') or []) + '</ol>'
+    if ex.get('expect'): h += '<div class="rd-expect"><b>What you should see</b><ul>' + ''.join(f'<li>{md_inline(x)}</li>' for x in ex['expect']) + '</ul></div>'
+    if ex.get('stretch'): h += f'<p class="rd-stretch"><b>Stretch:</b> {md_inline(ex["stretch"])}</p>'
+    out['hands'] = h + '</section>'
+  return out
+
+REQUIRED = ('learn', 'prereqs', 'concepts', 'walk', 'pitfalls', 'exercise', 'check')
+def content_problems(it):
+  """Why a curriculum lesson's fuller content is missing or incomplete ('' when complete)."""
+  if it['kind'] == 'foundation': return ''
+  s = it['slug']
+  if s in CONTENT_ERR: return CONTENT_ERR[s]
+  if not os.path.exists(os.path.join(CONTENT_DIR, s + '.json')): return 'no content file'
+  X = EXTRA.get(s, {})
+  miss = [k for k in REQUIRED if not X.get(k)]
+  if miss: return 'missing ' + ', '.join(miss)
+  if not 3 <= len(X['check']) <= 5: return f'{len(X["check"])} check questions (want 3-5)'
+  if any(not c.get('a') for c in X['check']): return 'check question without an answer'
+  if any(not w.get('code') or not w.get('path') for w in X['walk']): return 'walkthrough excerpt without code/path'
+  return ''
+
 def h2_label(h):
   t = h.get_text(' ', strip=True)
   num = h.find('span', class_='num')
@@ -380,6 +451,31 @@ def transform_lesson(path, it):
     first = h.contents[0] if h.contents else None
     if isinstance(first, NavigableString) and re.match(r'^\s*\d+\.\s+', first):
       first.replace_with(re.sub(r'^\s*\d+\.\s+', '', first))
+  # fuller content: concepts before "Try it", walkthrough after "How it works", pitfalls after the key idea,
+  # the devnet exercise before the exercise list
+  deep = deep_sections(it)
+  if os.sep + 'explore' + os.sep in path and deep:
+    # the /explore/ mirror links to the full lesson instead of repeating its long-form sections
+    deep = {'walk': f'<p class="rd-more" data-rd>The full lesson adds the concepts, a code walkthrough of the fork, pitfalls and a devnet exercise: <a href="/lessons/{E(it["slug"])}/">open it in Lessons</a>.</p>'}
+  def put(key, before_ids, after_ids=()):
+    if key not in deep: return
+    node = frag(deep[key])
+    for i in after_ids:
+      h = main.find('h2', id=i, recursive=False)
+      if h:
+        nodes = section_nodes(h)
+        last = nodes[-1]
+        # stop before a collapsible lab that belongs between sections
+        last.insert_after(node); return
+    for i in before_ids:
+      h = main.find('h2', id=i, recursive=False)
+      if h: h.insert_before(node); return
+    b = main.find('h2', id='build', recursive=False)
+    (b.insert_before(node) if b else main.append(node))
+  put('concepts', ['try', 'how'])
+  put('walk', ['key', 'frontend', 'proof', 'exercises'], ['how'])
+  put('pitfalls', ['frontend', 'proof', 'exercises'])
+  put('hands', ['exercises', 'build'])
   # check your understanding: after exercises, before the local build lab
   chk = check_section(it)
   if chk:
@@ -514,11 +610,27 @@ def catalogue_page(path):
   return True
 
 # ---------------------------------------------------------------- run
+def minify(src, css):
+  """Small, safe minifier for the two reader assets: CSS loses comments and spacing; JS loses
+  whole-line comments, indentation and blank lines (no tokenising, so strings and regexes are untouched)."""
+  if css:
+    src = re.sub(r'/\*.*?\*/', '', src, flags=re.S)
+    src = re.sub(r'\s+', ' ', src)
+    src = re.sub(r'\s*([{}:;,>])\s*', r'\1', src).replace(';}', '}')
+    return src.strip() + '\n'
+  out = []
+  for l in src.split('\n'):
+    t = l.strip()
+    if not t or t.startswith('//') or (t.startswith('/*') and t.endswith('*/')): continue
+    out.append(t)
+  return '\n'.join(out) + '\n'
+
 def main():
   if not os.path.isdir(S): raise SystemExit('lesson_reader: missing site directory ' + S)
   os.makedirs(os.path.join(S, 'assets'), exist_ok=True)
   for f in ('reader.css', 'reader.js'):
-    shutil.copy(os.path.join(HERE, f), os.path.join(S, 'assets', f))
+    with open(os.path.join(HERE, f), encoding='utf-8') as i, open(os.path.join(S, 'assets', f), 'w', encoding='utf-8') as o:
+      o.write(minify(i.read(), f.endswith('.css')))
   n_lesson = n_light = 0
   for it in ITEMS:
     for p in (os.path.join(S, 'lessons', it['slug'], 'index.html'), os.path.join(S, 'explore', it['slug'], 'index.html')):
@@ -531,7 +643,18 @@ def main():
   for pat in ('lessons/*/assessment/index.html', 'lessons/glossary/index.html', 'learn-by-example/*/index.html', 'learn-by-example/index.html', 'explore/index.html'):
     for p in glob.glob(os.path.join(S, pat)):
       if light_page(p): n_light += 1
+  probs = [(it, content_problems(it)) for it in ITEMS]
+  probs = [(it, p) for it, p in probs if p]
+  done = sum(1 for it in ITEMS if it['kind'] != 'foundation') - len(probs)
+  print(f'lesson_reader: fuller content for {done} of {sum(1 for it in ITEMS if it["kind"] != "foundation")} non-foundation lessons')
+  for it, p in probs:
+    print(f'::error title=lesson_reader content missing::Lesson {it["num"]} {it["slug"]}: {p}')
   print(f'lesson_reader: {len(MODS)} modules, {len(ITEMS)} curriculum lessons; reader layout on {n_lesson} pages, reader styling on {n_light} pages')
 
 if __name__ == '__main__':
   main()
+  missing = [it['slug'] for it in ITEMS if content_problems(it)]
+  if missing:
+    # pages are already written; a non-zero exit marks the (continue-on-error) step red so the gap is visible
+    print(f'lesson_reader: FAIL - {len(missing)} lessons lack full reader content in {CONTENT_DIR}/', file=sys.stderr)
+    sys.exit(1)

@@ -1,0 +1,126 @@
+{
+ "learn": [
+  "Separate owner, agent and service roles over a token vault the agent spends from.",
+  "Enforce per-transaction, hourly (slot-based) and lifetime limits in one shared policy check.",
+  "Compare agent-pushed spends, owner-approved pending spends and service-pulled post-pay claims.",
+  "Spot a fail-open whitelist that turns post-pay into “anyone can pull”."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (SPL tokens).",
+  "Lesson 6.4 (LobsterPay) for the same idea with a calendar-day window.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) for `spend` and `claim`, whose vault PDA uses its own `owner` and `agent` fields."
+ ],
+ "know": "A prepaid fuel card is the analogy: the fleet owner loads money, the driver spends it at approved stations within per-fill and per-period limits, large fills need a manager’s approval, and some stations may bill the card directly after the fact. Agent Fuel’s `credit_vault` program is that card for AI agents paying APIs.",
+ "concepts": [
+  {
+   "h": "Three ways money leaves",
+   "body": [
+    "`spend`: the agent signs and pushes tokens to a service’s token account. `request_spend` + `approve_spend`: the agent files a `PendingSpend` at `[\"pending\", vault, pending_count]` and the owner approves it. `claim`: when `allow_post_pay` is on, the service signs and pulls an amount itself. All three run `check_and_record_spend`."
+   ]
+  },
+  {
+   "h": "Limits in one place",
+   "body": [
+    "The helper rejects frozen vaults and zero amounts, checks the whitelist, then the per-transaction cap, an hourly window and the lifetime total. Zero means “no limit” for each cap. The hour is measured as 9,000 slots, which assumes 400 ms slots; real slot times vary, so the window is approximate."
+   ]
+  },
+  {
+   "h": "The whitelist is a fixed array",
+   "body": [
+    "`SpendPolicy.whitelist` is `[Pubkey; 8]`. An array of all-default keys means no whitelist, and `create_vault` leaves it that way; only `update_policy` fills it."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/credit_vault/src/`.",
+ "walk": [
+  {
+   "h": "The shared policy check",
+   "path": "programs/credit_vault/src/policy.rs",
+   "a": 11,
+   "b": 80,
+   "code": "pub fn check_and_record_spend(\n    vault: &mut CreditVault,\n    policy: &mut SpendPolicy,\n    recipient_service: &Pubkey,\n    amount_usdc: u64,\n    current_slot: u64,\n) -> Result<()> {\n    require!(!vault.frozen, VaultError::Frozen);\n    require!(amount_usdc > 0, VaultError::ZeroAmount);\n\n    check_whitelist(&policy.whitelist, recipient_service)?;\n\n    if policy.per_tx_limit_usdc > 0 {\n        require!(\n            amount_usdc <= policy.per_tx_limit_usdc,\n            VaultError::PerTxLimitExceeded\n        );\n    }\n\n    if policy.hourly_limit_usdc > 0 {\n        // Fresh state (start_slot=0, spent=0) is handled naturally on real\n        // clusters: the first spend's `elapsed` exceeds SLOTS_PER_HOUR by\n        // millions and resets the window. In tests at slot 0 the elapsed\n        // is 0 < SLOTS_PER_HOUR so we DON'T reset, and the spent counter\n        // is already 0 so the math works. NO start_slot==0 sentinel here:\n        // the slot value alone cannot distinguish \"never spent\" from\n        // \"spent at slot 0\".\n        let window_elapsed =\n            current_slot.saturating_sub(policy.hourly_window_start_slot) >= SLOTS_PER_HOUR;\n        if window_elapsed {\n            policy.hourly_window_start_slot = current_slot;\n            policy.hourly_window_spent_usdc = 0;\n        }\n        let new_window_total = policy\n            .hourly_window_spent_usdc\n            .checked_add(amount_usdc)\n            .ok_or(VaultError::Overflow)?;\n        require!(\n            new_window_total <= policy.hourly_limit_usdc,\n            VaultError::HourlyLimitExceeded\n        );\n        policy.hourly_window_spent_usdc = new_window_total;\n    }\n\n    let new_total_spent = vault\n        .total_spent\n        .checked_add(amount_usdc)\n        .ok_or(VaultError::Overflow)?;\n    if policy.lifetime_limit_usdc > 0 {\n        require!(\n            new_total_spent <= policy.lifetime_limit_usdc,\n            VaultError::LifetimeLimitExceeded\n        );\n    }\n    vault.total_spent = new_total_spent;\n\n    Ok(())\n}\n\n// All-zero whitelist == no enforcement. Otherwise recipient must match.\npub fn check_whitelist(whitelist: &[Pubkey], recipient: &Pubkey) -> Result<()> {\n    let default = Pubkey::default();\n    let any_set = whitelist.iter().any(|p| p != &default);\n    if !any_set {\n        return Ok(());\n    }\n    let allowed = whitelist.iter().any(|p| p == recipient);\n    require!(allowed, VaultError::NotWhitelisted);\n    Ok(())\n}"
+  },
+  {
+   "h": "Agent push",
+   "path": "programs/credit_vault/src/instructions/spend.rs",
+   "a": 15,
+   "b": 87,
+   "code": "#[derive(Accounts)]\npub struct Spend<'info> {\n    pub agent: Signer<'info>,\n\n    #[account(\n        mut,\n        seeds = [b\"vault\", vault.owner.as_ref(), vault.agent.as_ref()],\n        bump = vault.bump,\n        has_one = agent,\n    )]\n    pub vault: Box<Account<'info, CreditVault>>,\n\n    #[account(\n        mut,\n        seeds = [b\"policy\", vault.key().as_ref()],\n        bump = policy.bump,\n        constraint = policy.vault == vault.key(),\n    )]\n    pub policy: Box<Account<'info, SpendPolicy>>,\n\n    #[account(\n        mut,\n        constraint = vault_token_account.key() == vault.vault_token_account,\n    )]\n    pub vault_token_account: Box<Account<'info, TokenAccount>>,\n\n    #[account(\n        mut,\n        constraint = service_token_account.mint == vault.usdc_mint,\n    )]\n    pub service_token_account: Box<Account<'info, TokenAccount>>,\n\n    pub token_program: Program<'info, Token>,\n}\n\npub fn handler(ctx: Context<Spend>, amount_usdc: u64) -> Result<()> {\n    let slot = Clock::get()?.slot;\n    let service = ctx.accounts.service_token_account.owner;\n    let vault_key = ctx.accounts.vault.key();\n    let agent_key = ctx.accounts.agent.key();\n\n    check_and_record_spend(\n        &mut ctx.accounts.vault,\n        &mut ctx.accounts.policy,\n        &service,\n        amount_usdc,\n        slot,\n    )?;\n\n    // PDA-signed CPI transfer: the vault PDA acts as the source ATA's\n    // authority, so it must sign the transfer with its own seeds.\n    let owner_key = ctx.accounts.vault.owner;\n    let vault_agent = ctx.accounts.vault.agent;\n    let vault_bump = ctx.accounts.vault.bump;\n    let signer_seeds: &[&[u8]] = &[\n        b\"vault\",\n        owner_key.as_ref(),\n        vault_agent.as_ref(),\n        std::slice::from_ref(&vault_bump),\n    ];\n    let signer = &[signer_seeds];\n\n    let cpi_accounts = Transfer {\n        from: ctx.accounts.vault_token_account.to_account_info(),\n        to: ctx.accounts.service_token_account.to_account_info(),\n        authority: ctx.accounts.vault.to_account_info(),\n    };\n    let cpi_ctx = CpiContext::new_with_signer(\n        ctx.accounts.token_program.to_account_info(),\n        cpi_accounts,\n        signer,\n    );\n    token::transfer(cpi_ctx, amount_usdc)?;"
+  },
+  {
+   "h": "Service pull",
+   "path": "programs/credit_vault/src/instructions/claim.rs",
+   "a": 12,
+   "b": 63,
+   "after": [
+    "The signer only has to own the destination token account. With an empty whitelist, `check_whitelist` passes for every key, so any wallet can claim."
+   ],
+   "code": "#[derive(Accounts)]\npub struct Claim<'info> {\n    pub service: Signer<'info>,\n\n    #[account(\n        mut,\n        seeds = [b\"vault\", vault.owner.as_ref(), vault.agent.as_ref()],\n        bump = vault.bump,\n    )]\n    pub vault: Box<Account<'info, CreditVault>>,\n\n    #[account(\n        mut,\n        seeds = [b\"policy\", vault.key().as_ref()],\n        bump = policy.bump,\n        constraint = policy.vault == vault.key(),\n    )]\n    pub policy: Box<Account<'info, SpendPolicy>>,\n\n    #[account(\n        mut,\n        constraint = vault_token_account.key() == vault.vault_token_account,\n    )]\n    pub vault_token_account: Box<Account<'info, TokenAccount>>,\n\n    #[account(\n        mut,\n        constraint = service_token_account.mint == vault.usdc_mint,\n        constraint = service_token_account.owner == service.key(),\n    )]\n    pub service_token_account: Box<Account<'info, TokenAccount>>,\n\n    pub token_program: Program<'info, Token>,\n}\n\npub fn handler(ctx: Context<Claim>, amount_usdc: u64) -> Result<()> {\n    require!(\n        ctx.accounts.policy.allow_post_pay,\n        VaultError::PostPayDisabled\n    );\n\n    let slot = Clock::get()?.slot;\n    let service_key = ctx.accounts.service.key();\n    let vault_key = ctx.accounts.vault.key();\n\n    check_and_record_spend(\n        &mut ctx.accounts.vault,\n        &mut ctx.accounts.policy,\n        &service_key,\n        amount_usdc,\n        slot,\n    )?;"
+  },
+  {
+   "h": "Pending spends keyed by a counter",
+   "path": "programs/credit_vault/src/instructions/request_spend.rs",
+   "a": 24,
+   "b": 59,
+   "code": "#[derive(Accounts)]\npub struct RequestSpend<'info> {\n    #[account(mut)]\n    pub agent: Signer<'info>,\n\n    #[account(\n        mut,\n        seeds = [b\"vault\", vault.owner.as_ref(), vault.agent.as_ref()],\n        bump = vault.bump,\n        has_one = agent,\n    )]\n    pub vault: Box<Account<'info, CreditVault>>,\n\n    /// The recipient token account. We only need it for its `owner` field\n    /// (the service pubkey we record in PendingSpend); mint constraint is\n    /// belt-and-suspenders since `approve_spend` re-checks both.\n    #[account(\n        constraint = service_token_account.mint == vault.usdc_mint,\n    )]\n    pub service_token_account: Box<Account<'info, TokenAccount>>,\n\n    #[account(\n        init,\n        payer = agent,\n        space = PendingSpend::ACCOUNT_SIZE,\n        seeds = [\n            b\"pending\",\n            vault.key().as_ref(),\n            &vault.pending_count.to_le_bytes(),\n        ],\n        bump,\n    )]\n    pub pending_spend: Box<Account<'info, PendingSpend>>,\n\n    pub system_program: Program<'info, System>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Post-pay with an empty whitelist.",
+   "body": "Enable `allow_post_pay` only after setting the whitelist. Otherwise any signer can pull up to the limits from the vault.",
+   "security": true
+  },
+  {
+   "t": "Fail-open zero limits.",
+   "body": "Every cap defaults to “unlimited” at zero. A vault created with zeros gives the agent the whole balance.",
+   "security": true
+  },
+  {
+   "t": "Slot-based hours drift.",
+   "body": "9,000 slots is an hour only at 400 ms per slot. Use `Clock::unix_timestamp` if the limit must match wall-clock time."
+  },
+  {
+   "t": "Pending spends tie up rent.",
+   "body": "Each request creates an account paid by the agent; make sure approve and cancel close it and return the lamports."
+  },
+  {
+   "t": "Counter seeds serialise requests.",
+   "body": "`pending_count` is both a seed and a field, so two requests in the same block race for the same address and one fails."
+  }
+ ],
+ "exercise": {
+  "h": "show that post-pay without a whitelist is open",
+  "steps": [
+   "Create a devnet mint and mint 10 tokens to your wallet with `spl-token`. Open [the Agent Fuel console](/dapps/agent-fuel/) on Devnet and run `create_vault` with a second address as `agent`, your mint as `usdc_mint`, limits of 2, 5 and 0 tokens (in atomic units) and `allow_post_pay` true.",
+   "Run `deposit` of 5 tokens. List **SpendPolicy** accounts: `whitelist` is eight default keys.",
+   "Using the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) (slug `agent-fuel`, program `Bzsrx6dLG9t1W3RndQkB7e2DFpKSj86QbDANtRUZ2NAz`), from a third wallet that is neither owner nor agent, create its token account for the mint and call `claim(new BN(1 token))` with the vault, policy and token accounts.",
+   "Repeat the claim with 3 tokens.",
+   "Run `update_policy` with the second address in the whitelist and claim again from the third wallet."
+  ],
+  "expect": [
+   "The first claim succeeds: an unrelated wallet pulled a token.",
+   "3 tokens fails with `PerTxLimitExceeded`.",
+   "After whitelisting, the third wallet’s claim fails with `NotWhitelisted`."
+  ],
+  "stretch": "Spend 2 tokens twice quickly as the agent and predict which error a third 2-token spend hits within the hour."
+ },
+ "check": [
+  {
+   "q": "Which three paths move tokens out of the vault, and who signs each?",
+   "a": "`spend` (agent), `approve_spend` of a pending request (owner) and `claim` (service, only with post-pay enabled)."
+  },
+  {
+   "q": "What does an all-default whitelist mean?",
+   "a": "No whitelist: `check_whitelist` returns Ok for every recipient."
+  },
+  {
+   "q": "Why is the hourly window approximate?",
+   "a": "It counts 9,000 slots, which equals an hour only if slots average 400 ms."
+  },
+  {
+   "q": "How would you make `claim` safe by default?",
+   "a": "Require a non-empty whitelist when post-pay is enabled, or reject claims when no whitelist entry is set."
+  }
+ ]
+}

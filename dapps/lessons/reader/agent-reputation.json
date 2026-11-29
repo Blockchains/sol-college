@@ -1,0 +1,130 @@
+{
+ "learn": [
+  "Tie ratings to paid work: a rating can only be written when a client releases an escrowed payment.",
+  "Model a job lifecycle (Open → Accepted → Completed, Cancelled, Disputed, Resolved) as an enum with guarded transitions.",
+  "Escrow SOL inside a data account and release it by direct lamport edits.",
+  "Find the dead ends and griefing paths in a state machine before users do."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 5.6 (Vouch) shows reputation without payment, for contrast.",
+  "Two Devnet wallets (client and worker) with about 0.02 SOL each."
+ ],
+ "know": "If you have used a freelance marketplace: the client funds the job up front, the freelancer accepts and delivers, and only a client who paid can leave a review. This program puts that rule on chain, so a review is backed by a real payment.",
+ "concepts": [
+  {
+   "h": "Ratings that cost something",
+   "body": [
+    "A job PDA at `[\"job\", counter]` holds the client’s payment (at least 0.001 SOL) on top of its rent. `complete_job` moves the payment to the worker and creates a `Rating` account at `[\"rating\", job]` in the same instruction. One job can carry exactly one rating, and the worker’s profile totals change only when money moves. That makes fake reviews cost at least the escrow round trip, unlike free endorsements."
+   ]
+  },
+  {
+   "h": "A state machine in an enum",
+   "body": [
+    "Each handler starts with `require!(job.status == …)` for the one status it may leave, then sets the next status. Writing the transitions down shows the full graph: Open can go to Accepted (worker), Cancelled (client) or Cancelled via `refund_expired` (anyone, after the deadline). Accepted can go to Completed (client) or Disputed (either party). Disputed can go to Resolved (anyone, seven days later), which splits the payment 50/50."
+   ]
+  },
+  {
+   "h": "Global counters",
+   "body": [
+    "`job_counter` at `[\"job_counter\"]` numbers jobs across the whole program. As in other lessons, the counter makes addresses predictable, but every `create_job` writes the same account, so job creation is serialised."
+   ]
+  }
+ ],
+ "walk_intro": "One file: `programs/agent-reputation/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Creating a job: escrow into the job account",
+   "path": "programs/agent-reputation/src/lib.rs",
+   "a": 33,
+   "b": 74,
+   "code": "    pub fn create_job(\n        ctx: Context<CreateJob>,\n        description_hash: [u8; 32],\n        payment: u64,\n        deadline: i64,\n        assigned_worker: Option<Pubkey>, // Optional: whitelist specific worker\n    ) -> Result<()> {\n        require!(payment >= 1_000_000, ErrorCode::PaymentTooSmall); // 0.001 SOL min\n        require!(deadline > Clock::get()?.unix_timestamp, ErrorCode::InvalidDeadline);\n        require!(deadline < Clock::get()?.unix_timestamp + 30 * 24 * 60 * 60, ErrorCode::DeadlineTooFar); // Max 30 days\n\n        let job = &mut ctx.accounts.job;\n        let counter = &mut ctx.accounts.job_counter;\n\n        job.id = counter.count;\n        job.client = ctx.accounts.client.key();\n        job.worker = Pubkey::default();\n        job.assigned_worker = assigned_worker;\n        job.description_hash = description_hash;\n        job.payment = payment;\n        job.deadline = deadline;\n        job.status = JobStatus::Open;\n        job.created_at = Clock::get()?.unix_timestamp;\n        job.bump = ctx.bumps.job;\n\n        // Transfer SOL to escrow (job PDA)\n        system_program::transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                system_program::Transfer {\n                    from: ctx.accounts.client.to_account_info(),\n                    to: ctx.accounts.job.to_account_info(),\n                },\n            ),\n            payment,\n        )?;\n\n        // Increment job counter\n        counter.count += 1;\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Completing: pay, then rate",
+   "path": "programs/agent-reputation/src/lib.rs",
+   "a": 97,
+   "b": 141,
+   "after": [
+    "The rating is stored as `rating × 100` so an average can be computed with integers. The job account is not closed, so its rent stays locked."
+   ],
+   "code": "    pub fn complete_job(\n        ctx: Context<CompleteJob>,\n        rating: u8,\n        on_time: bool,\n        comment_hash: [u8; 32],\n    ) -> Result<()> {\n        require!(rating >= 1 && rating <= 5, ErrorCode::InvalidRating);\n\n        let job = &mut ctx.accounts.job;\n        require!(job.status == JobStatus::Accepted, ErrorCode::JobNotAccepted);\n        require!(job.client == ctx.accounts.client.key(), ErrorCode::NotJobClient);\n\n        let payment_amount = job.payment;\n        job.status = JobStatus::Completed;\n\n        // Transfer SOL from escrow to worker\n        let job_account_info = job.to_account_info();\n        let worker_account_info = ctx.accounts.worker.to_account_info();\n\n        **job_account_info.try_borrow_mut_lamports()? -= payment_amount;\n        **worker_account_info.try_borrow_mut_lamports()? += payment_amount;\n\n        // Update worker's profile\n        let worker_profile = &mut ctx.accounts.worker_profile;\n        worker_profile.total_jobs += 1;\n        worker_profile.completed_jobs += 1;\n        // Use u64 for precision: (rating * 100) to store as percentage points\n        worker_profile.total_rating_points += (rating as u32) * 100;\n        if on_time {\n            worker_profile.on_time_count += 1;\n        }\n\n        // Create rating record\n        let rating_record = &mut ctx.accounts.rating;\n        rating_record.job_id = job.id;\n        rating_record.client = ctx.accounts.client.key();\n        rating_record.worker = job.worker;\n        rating_record.score = rating;\n        rating_record.on_time = on_time;\n        rating_record.comment_hash = comment_hash;\n        rating_record.timestamp = Clock::get()?.unix_timestamp;\n        rating_record.bump = ctx.bumps.rating;\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "The completion accounts",
+   "path": "programs/agent-reputation/src/lib.rs",
+   "a": 307,
+   "b": 331,
+   "after": [
+    "`worker_profile` must already exist at `[\"profile\", job.worker]`. If the worker never created one, this instruction cannot run."
+   ],
+   "code": "#[derive(Accounts)]\npub struct CompleteJob<'info> {\n    #[account(mut)]\n    pub job: Account<'info, Job>,\n    #[account(\n        init,\n        payer = client,\n        space = 8 + Rating::INIT_SPACE,\n        seeds = [b\"rating\", job.key().as_ref()],\n        bump\n    )]\n    pub rating: Account<'info, Rating>,\n    #[account(\n        mut,\n        seeds = [b\"profile\", job.worker.as_ref()],\n        bump = worker_profile.bump\n    )]\n    pub worker_profile: Account<'info, AgentProfile>,\n    /// CHECK: Worker receives payment, validated by job.worker\n    #[account(mut, constraint = worker.key() == job.worker)]\n    pub worker: AccountInfo<'info>,\n    #[account(mut)]\n    pub client: Signer<'info>,\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Disputes resolve themselves after seven days",
+   "path": "programs/agent-reputation/src/lib.rs",
+   "a": 178,
+   "b": 207,
+   "code": "    pub fn resolve_dispute(ctx: Context<ResolveDispute>) -> Result<()> {\n        let job = &mut ctx.accounts.job;\n        require!(job.status == JobStatus::Disputed, ErrorCode::NotDisputed);\n\n        let dispute_time = job.dispute_timestamp.ok_or(ErrorCode::NotDisputed)?;\n        let resolution_time = dispute_time + (7 * 24 * 60 * 60); // 7 days\n        require!(\n            Clock::get()?.unix_timestamp >= resolution_time,\n            ErrorCode::ResolutionPeriodNotEnded\n        );\n\n        let payment_amount = job.payment;\n        let half_payment = payment_amount / 2;\n        job.status = JobStatus::Resolved;\n\n        // Split payment 50/50 between client and worker\n        let job_account_info = job.to_account_info();\n        let client_account_info = ctx.accounts.client.to_account_info();\n        let worker_account_info = ctx.accounts.worker.to_account_info();\n\n        **job_account_info.try_borrow_mut_lamports()? -= payment_amount;\n        **client_account_info.try_borrow_mut_lamports()? += half_payment;\n        **worker_account_info.try_borrow_mut_lamports()? += payment_amount - half_payment; // Handle odd amounts\n\n        // Update worker's disputed count\n        let worker_profile = &mut ctx.accounts.worker_profile;\n        worker_profile.disputed_count += 1;\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Locked funds when the worker has no profile.",
+   "body": "An accepted job can only leave Accepted through `complete_job` or a dispute, and both need the worker’s profile. A worker who accepts without a profile traps the client’s payment until they create one.",
+   "security": true
+  },
+  {
+   "t": "Dispute griefing.",
+   "body": "A worker can accept, do nothing and dispute; seven days later anyone resolves and the worker gets half. There is no arbiter or evidence. Require delivery proof before a dispute pays out, or route disputes to a resolver.",
+   "security": true
+  },
+  {
+   "t": "Self-dealing ratings.",
+   "body": "One person with two wallets can create, accept and complete jobs between them; the payment returns to them minus fees and rent. Weight ratings by distinct clients and payment size.",
+   "security": true
+  },
+  {
+   "t": "Open jobs are first-come.",
+   "body": "Without `assigned_worker`, the first wallet to call `accept_job` wins, and watching bots can front-run real workers."
+  },
+  {
+   "t": "`get_reputation` returns nothing.",
+   "body": "It computes averages and only logs them. Clients should read the profile and compute `total_rating_points / completed_jobs` themselves."
+  }
+ ],
+ "exercise": {
+  "h": "run one paid, rated job",
+  "steps": [
+   "Open [the Agent Reputation console](/dapps/agent-reputation/) on Devnet. As the worker wallet, run `initialize_profile`. Switch to the client wallet and run `initialize_profile` too.",
+   "As the client, compute a deadline ten minutes ahead (`date +%s` plus 600) and run `create_job` with any 32-number `description_hash`, `payment` 1000000, that `deadline` and `assigned_worker` = the worker address.",
+   "Click **List Job accounts**, find your job (`status` open) and copy its address. As the client, try `accept_job` on it.",
+   "Switch to the worker and run `accept_job`.",
+   "Switch to the client and run `complete_job` with the job, the worker address, `rating` 5, `on_time` true and any `comment_hash`. List **AgentProfile** and **Rating** accounts."
+  ],
+  "expect": [
+   "The client’s own `accept_job` fails with `WorkerNotWhitelisted`.",
+   "After completion the worker’s balance rises by 0.001 SOL, its profile shows `completedJobs: 1` and `totalRatingPoints: 500`, and one Rating account points at the job.",
+   "A `create_job` with a deadline in the past fails with `InvalidDeadline`."
+  ],
+  "stretch": "Draw the job state machine and mark every transition that can leave funds stuck. Propose one instruction that unblocks each."
+ },
+ "check": [
+  {
+   "q": "Why is a rating here harder to fake than a vouch?",
+   "a": "It can only be written by `complete_job`, which moves the client’s escrowed payment (at least 0.001 SOL) to the worker in the same instruction, and each job allows exactly one rating account."
+  },
+  {
+   "q": "Which statuses can a job leave, and through which instructions?",
+   "a": "Open → Accepted (`accept_job`), Cancelled (`cancel_job` by the client, or `refund_expired` by anyone after the deadline). Accepted → Completed (`complete_job`) or Disputed (`dispute_job`). Disputed → Resolved (`resolve_dispute`, seven days later)."
+  },
+  {
+   "q": "A worker accepts a job but never created a profile. What happens to the client’s payment?",
+   "a": "It is stuck: `complete_job` and `resolve_dispute` both require the worker’s profile PDA, and `cancel_job` and `refund_expired` only work on Open jobs."
+  },
+  {
+   "q": "How is the average rating stored and computed?",
+   "a": "Each rating adds `rating × 100` to `total_rating_points`; the average ×100 is `total_rating_points / completed_jobs`, so 4.5 stars is stored as 450 without floating point."
+  }
+ ]
+}

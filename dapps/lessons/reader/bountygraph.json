@@ -1,0 +1,121 @@
+{
+ "learn": [
+  "Model tasks with prerequisites as a directed acyclic graph stored across accounts.",
+  "Validate accounts passed in `remaining_accounts` by deserialising them with `Account::try_from` and checking their fields.",
+  "Fund a reward into an escrow PDA once, and pay it to whoever completed the task.",
+  "Recognise the first-come completion problem when a receipt alone marks work done."
+ ],
+ "prereqs": [
+  "Foundations 1.3 (instructions) and 1.7 (protecting state transitions).",
+  "Lesson 6.1 or 5.7 for escrowed task payments.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on): this program takes struct arguments and remaining accounts, which the console cannot build."
+ ],
+ "know": "If you have used a project board where a ticket cannot start until its blockers are closed: BountyGraph stores that board on chain. Each ticket carries a SOL bounty, and the program refuses to accept a deliverable for a ticket whose blockers are still open.",
+ "concepts": [
+  {
+   "h": "A graph spread across accounts",
+   "body": [
+    "A graph PDA `[\"graph\", authority]` holds limits. Each task is a PDA `[\"task\", graph, task_id]` that lists the ids it depends on. When you create a task with dependencies, or submit work for one, you pass the prerequisite task accounts in `remaining_accounts` in the same order as the ids. The program deserialises each with `Account::try_from` (which checks the owner and discriminator) and confirms its graph and id."
+   ]
+  },
+  {
+   "h": "Why the graph stays acyclic",
+   "body": [
+    "A dependency must already exist as an account when the dependent task is created, and the list must be strictly increasing with no self-reference. A task can therefore only point at older tasks, which rules out cycles in practice; the explicit check for a two-cycle is a second line of defence."
+   ]
+  },
+  {
+   "h": "Receipts, escrow and claiming",
+   "body": [
+    "`fund_task` moves up to the reward into an escrow PDA `[\"escrow\", task]`, once. `submit_receipt` records a work hash and URI at `[\"receipt\", task, agent]`, but only if every dependency is Completed, and marks the task Completed by that agent. `claim_reward` then moves every lamport in the escrow, rent included, to that agent unless a dispute is open."
+   ]
+  }
+ ],
+ "walk_intro": "From `programs/bountygraph/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Checking dependencies at creation",
+   "path": "programs/bountygraph/src/lib.rs",
+   "a": 53,
+   "b": 107,
+   "code": "        // Sorting requirement ensures O(log n) binary search during dependency queries\n        let mut prev: Option<u64> = None;\n        for dep in deps.iter() {\n            require!(*dep != params.task_id, BountyGraphError::InvalidDependency);\n            if let Some(p) = prev {\n                require!(*dep > p, BountyGraphError::InvalidDependency);\n            }\n            prev = Some(*dep);\n        }\n\n        if !deps.is_empty() {\n            require!(\n                ctx.remaining_accounts.len() == deps.len(),\n                BountyGraphError::MissingDependencyAccounts\n            );\n\n            // SECURITY: Circular dependency prevention - verify no dependency points back to this task.\n            //\n            // WHY this check exists on-chain:\n            // - The easiest class of cycles to accidentally introduce is a 2-cycle (A depends on B while\n            //   B already depends on A). That can be prevented deterministically at instruction time.\n            // - Full transitive cycle checks require walking the dependency graph, which would either\n            //   require passing a large transitive-closure account set or doing unbounded account loads.\n            //   We keep the on-chain rule bounded and deterministic, while the client/API performs the\n            //   complete DFS-based cycle check before submitting the transaction.\n            for (i, dep_task_info) in ctx.remaining_accounts.iter().enumerate() {\n                let expected_dep_id = deps[i];\n                let dep_task: Account<Task> = Account::try_from(dep_task_info)?;\n\n                // Verify dependency account belongs to same graph\n                require!(\n                    dep_task.graph == graph_key,\n                    BountyGraphError::InvalidDependency\n                );\n                // Verify dependency task ID matches expected (prevents account substitution)\n                require!(\n                    dep_task.task_id == expected_dep_id,\n                    BountyGraphError::InvalidDependency\n                );\n\n                // CRITICAL: Prevent the immediate back-edge (2-cycle).\n                // If any dependency already lists this task, adding (this -> dependency) would create\n                // A -> B and B -> A, which we must reject at the protocol layer.\n                require!(\n                    !dep_task.dependencies.contains(&params.task_id),\n                    BountyGraphError::CircularDependency\n                );\n            }\n        } else {\n            // No dependencies: verify no dependency accounts provided\n            require!(\n                ctx.remaining_accounts.is_empty(),\n                BountyGraphError::MissingDependencyAccounts\n            );\n        }"
+  },
+  {
+   "h": "Work can only be submitted when blockers are done",
+   "path": "programs/bountygraph/src/lib.rs",
+   "a": 217,
+   "b": 259,
+   "after": [
+    "Nothing checks who the agent is or whether the work is any good. The first valid receipt completes the task."
+   ],
+   "code": "        require!(\n            ctx.remaining_accounts.len() == dependencies.len(),\n            BountyGraphError::MissingDependencyAccounts\n        );\n\n        // TOPOLOGICAL CONSTRAINT: Verify ALL dependencies are marked Completed before allowing this task to complete.\n        // This enforces the DAG execution rule: a task cannot be completed until all prerequisites are satisfied.\n        for (i, dep_task_info) in ctx.remaining_accounts.iter().enumerate() {\n            let expected_dep_id = dependencies[i];\n            let dep_task: Account<Task> = Account::try_from(dep_task_info)?;\n            // Verify dependency belongs to same graph\n            require!(\n                dep_task.graph == task_graph,\n                BountyGraphError::InvalidDependency\n            );\n            // Verify task ID matches (prevents account substitution attacks)\n            require!(\n                dep_task.task_id == expected_dep_id,\n                BountyGraphError::InvalidDependency\n            );\n            // CRITICAL: Only allow completion if ALL dependencies are Completed\n            // This is the enforcement mechanism that prevents parallel execution of dependent tasks\n            require!(\n                dep_task.status == TaskStatus::Completed,\n                BountyGraphError::DependencyNotCompleted\n            );\n        }\n\n        // Create receipt: proof-of-work anchor\n        let task = &mut ctx.accounts.task;\n        let receipt = &mut ctx.accounts.receipt;\n        receipt.task = task.key();\n        receipt.agent = ctx.accounts.agent.key();\n        receipt.work_hash = params.work_hash; // Hash of work artifact (e.g., commit hash, file hash)\n        receipt.uri = params.uri; // URI to work details (IPFS, GitHub, etc.)\n        receipt.submitted_at_slot = Clock::get()?.slot;\n        receipt.bump = ctx.bumps.receipt;\n\n        // Mark task as completed (atomically with receipt creation)\n        task.status = TaskStatus::Completed;\n        task.completed_by = Some(ctx.accounts.agent.key());\n\n        Ok(())"
+  },
+  {
+   "h": "Claiming drains the escrow",
+   "path": "programs/bountygraph/src/lib.rs",
+   "a": 262,
+   "b": 295,
+   "after": [
+    "Taking all lamports leaves the escrow at zero, so the runtime deletes it at the end of the transaction. The two field writes after the transfer are discarded with it."
+   ],
+   "code": "    pub fn claim_reward(ctx: Context<ClaimReward>) -> Result<()> {\n        // PAYMENT SAFETY: Verify task is completed\n        require!(\n            ctx.accounts.task.status == TaskStatus::Completed,\n            BountyGraphError::TaskNotCompleted\n        );\n        // PAYMENT SAFETY: Verify no dispute is pending\n        require!(\n            ctx.accounts.task.dispute_status == DisputeStatus::None,\n            BountyGraphError::TaskInDispute\n        );\n        // PAYMENT SAFETY: Verify caller is the worker who completed the task\n        require!(\n            ctx.accounts.task.completed_by == Some(ctx.accounts.agent.key()),\n            BountyGraphError::NotTaskCompleter\n        );\n\n        let escrow_lamports = ctx.accounts.escrow.to_account_info().lamports();\n        require!(escrow_lamports > 0, BountyGraphError::EscrowEmpty);\n\n        // DESIGN: PDA lamport transfer pattern (not system_instruction::transfer)\n        // Reason: system_instruction::transfer requires a signer for the source account.\n        // Since escrow is a program-owned PDA (not a keypair), we cannot sign with it.\n        // Instead, we directly manipulate lamports via &mut reference (allowed for PDAs).\n        // This is safe because Anchor enforces PDA ownership at the account deserialization layer.\n        **ctx.accounts.escrow.to_account_info().lamports.borrow_mut() -= escrow_lamports;\n        **ctx.accounts.agent.to_account_info().lamports.borrow_mut() += escrow_lamports;\n\n        // Close escrow account: zero out discriminator and data to reclaim rent\n        ctx.accounts.escrow.task = Pubkey::default();\n        ctx.accounts.escrow.bump = 0;\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "First receipt wins.",
+   "body": "Any wallet can call `submit_receipt` on an open task with a made-up hash and immediately `claim_reward`. Only a dispute raised before the claim stops it. Require the creator to accept a receipt, or assign the task to a worker first.",
+   "security": true
+  },
+  {
+   "t": "`remaining_accounts` are untrusted.",
+   "body": "The program is right to deserialise and check each one. Skipping the `graph` or `task_id` check would let a caller satisfy a dependency with a completed task from another graph.",
+   "security": true
+  },
+  {
+   "t": "Order matters.",
+   "body": "Dependency accounts must be passed in exactly the order of the ids in the task, or `InvalidDependency` is returned."
+  },
+  {
+   "t": "Slot-based times.",
+   "body": "`created_at_slot` and friends count slots, not seconds; convert with a measured slot time if you display dates."
+  },
+  {
+   "t": "Underfunded rewards.",
+   "body": "`fund_task` accepts any amount up to the reward, once. A task can be completed against an escrow holding far less than the advertised reward."
+  }
+ ],
+ "exercise": {
+  "h": "build a two-task graph and see the dependency gate",
+  "steps": [
+   "Set up the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) with slug `bountygraph` and program `A2dh81ir5UP9jc4N42uf8bf7yEszCsc6LdtPd8C6S9tb`. Pass every `u64` as `new anchor.BN(…)`.",
+   "Call `initializeGraph({ maxDependenciesPerTask: 4 })`, then `createTask({ taskId: new BN(1), rewardLamports: new BN(1000000), dependencies: [] })` with your file wallet as both `authority` and `creator`.",
+   "Create task 2 with `dependencies: [new BN(1)]` and `.remainingAccounts([{ pubkey: task1, isWritable: false, isSigner: false }])`.",
+   "Fund task 2 with `fundTask(new BN(1000000))`, then try `submitReceipt({ workHash: Array(32).fill(1), uri: 'ipfs://demo' })` on task 2 with task 1 as the remaining account.",
+   "Submit a receipt for task 1, then retry task 2 and call `claimReward()` on it. Check the result in [the console](/dapps/bountygraph/) with **List Task accounts** and **List Receipt accounts**."
+  ],
+  "expect": [
+   "The first receipt on task 2 fails with `DependencyNotCompleted`.",
+   "After task 1 is completed, task 2 accepts the receipt, shows `completedBy` as your wallet, and the claim moves the escrow’s full balance (reward plus rent) to you."
+  ],
+  "stretch": "Add an `accept_receipt` instruction signed by the task creator and make `claim_reward` require it. Which status would you add?"
+ },
+ "check": [
+  {
+   "q": "How does the program know the accounts in `remaining_accounts` are genuine tasks of this graph?",
+   "a": "It converts each with `Account::<Task>::try_from`, which checks the program owner and the account discriminator, then requires `dep_task.graph` to equal this graph and `dep_task.task_id` to match the expected id in order."
+  },
+  {
+   "q": "Why can no cycle form in practice?",
+   "a": "A dependency has to exist as an account before a task that depends on it is created, so tasks can only depend on older tasks; the strictly increasing list also blocks duplicates and self-references."
+  },
+  {
+   "q": "What stops a stranger from claiming a funded task with a fake receipt?",
+   "a": "Nothing in the program except a dispute raised before `claim_reward`. Any wallet can submit the first receipt, which marks the task completed by that wallet."
+  },
+  {
+   "q": "Why does the escrow account disappear after a claim?",
+   "a": "`claim_reward` moves all its lamports, rent included, to the agent. An account with zero lamports is removed by the runtime at the end of the transaction."
+  }
+ ]
+}

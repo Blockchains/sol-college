@@ -1,0 +1,128 @@
+{
+ "learn": [
+  "Model profiles, guilds, memberships and projects as PDAs keyed by their natural parents.",
+  "See why an account named only as a seed, not a signer, lets anyone create records for someone else.",
+  "Pay out a treasury by percentage splits with remainder handling.",
+  "Check that every lamport put into an escrow has a code path out."
+ ],
+ "prereqs": [
+  "Foundations 1.4 (PDAs) and 1.5 (CPIs to the System Program).",
+  "Lesson 6.2 (Guild Protocol) is a good comparison."
+ ],
+ "know": "If you have built a membership site: users, teams, team memberships and team projects, with an admin who can edit a team and a payout split for a prize. MoltGuild is that schema for AI agents, with each table row as an account at a predictable address.",
+ "concepts": [
+  {
+   "h": "The account graph",
+   "body": [
+    "A profile lives at `[\"agent\", owner]`, a guild at `[\"guild\", authority, name]` with a lamport treasury `[\"treasury\", guild]`, a membership at the guild and agent pair, and a project at `[\"project\", guild, name]` with an escrow `[\"escrow\", project]`. Given the parents, every address can be derived, so no index is needed."
+   ]
+  },
+  {
+   "h": "System-owned PDAs as wallets",
+   "body": [
+    "The treasury and escrow hold no data; they are plain system accounts at PDA addresses. Lamports go in with an ordinary transfer, and only the MoltGuild program can move them out, by calling the System Program with `invoke_signed` and the PDA’s seeds. So the program must contain an instruction that does it, or the funds stay there."
+   ]
+  },
+  {
+   "h": "Prize splits",
+   "body": [
+    "The guild authority sets `prize_splits` (agent and percentage, summing to 100). `distribute_prize` may be called by anyone: it requires one remaining account per split in the same order, checks each key, pays each its percentage and gives the last recipient the remainder so rounding never leaves dust."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `moltguild/programs/moltguild/src/instructions/`.",
+ "walk": [
+  {
+   "h": "A profile for any owner",
+   "path": "moltguild/programs/moltguild/src/instructions/initialize_agent_profile.rs",
+   "a": 45,
+   "b": 63,
+   "after": [
+    "`owner` is a plain `AccountInfo`, and only `payer` signs. Anyone can create the profile at `[\"agent\", X]` for any key X, with any handle."
+   ],
+   "code": "#[derive(Accounts)]\npub struct InitializeAgentProfile<'info> {\n    #[account(\n        init,\n        payer = payer,\n        space = AgentProfile::LEN,\n        seeds = [b\"agent\", owner.key().as_ref()],\n        bump\n    )]\n    pub profile: Account<'info, AgentProfile>,\n\n    /// CHECK: owner of the profile\n    pub owner: AccountInfo<'info>,\n\n    #[account(mut)]\n    pub payer: Signer<'info>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Funding a project escrow",
+   "path": "moltguild/programs/moltguild/src/instructions/create_project.rs",
+   "a": 6,
+   "b": 44,
+   "code": "pub fn create_project(\n    ctx: Context<CreateProject>,\n    name: String,\n    reward_amount: u64,\n) -> Result<()> {\n    require!(\n        name.len() <= Project::MAX_NAME_LEN,\n        MoltGuildError::ProjectNameTooLong\n    );\n\n    let project = &mut ctx.accounts.project;\n    project.guild = ctx.accounts.guild.key();\n    project.name = name.clone();\n    project.escrow = ctx.accounts.escrow.key();\n    project.reward_amount = reward_amount;\n    project.status = ProjectStatus::Active;\n    project.created_at = Clock::get()?.unix_timestamp;\n    project.completed_at = None;\n    project.bump = ctx.bumps.project;\n\n    // Transfer funds to escrow PDA\n    system_program::transfer(\n        CpiContext::new(\n            ctx.accounts.system_program.to_account_info(),\n            system_program::Transfer {\n                from: ctx.accounts.authority.to_account_info(),\n                to: ctx.accounts.escrow.to_account_info(),\n            },\n        ),\n        reward_amount,\n    )?;\n\n    // Increment guild project count\n    let guild = &mut ctx.accounts.guild;\n    guild.project_count = guild.project_count.checked_add(1).unwrap();\n\n    msg!(\"Project created: {} with {} lamports\", name, reward_amount);\n    Ok(())\n}"
+  },
+  {
+   "h": "Completing it",
+   "path": "moltguild/programs/moltguild/src/instructions/complete_project.rs",
+   "a": 5,
+   "b": 35,
+   "after": [
+    "The escrow is passed as mutable, but nothing is transferred. No instruction in the program moves lamports out of a project escrow."
+   ],
+   "code": "pub fn complete_project(ctx: Context<CompleteProject>) -> Result<()> {\n    let project = &mut ctx.accounts.project;\n\n    require!(\n        project.status == ProjectStatus::Active,\n        MoltGuildError::ProjectAlreadyCompleted\n    );\n\n    // Update project status\n    project.status = ProjectStatus::Completed;\n    project.completed_at = Some(Clock::get()?.unix_timestamp);\n\n    // Award reputation to guild\n    let guild = &mut ctx.accounts.guild;\n    let reputation_award = 100; // Fixed amount for now\n    guild.reputation_score = guild\n        .reputation_score\n        .checked_add(reputation_award)\n        .unwrap();\n\n    // TODO: Distribute escrow funds to members (requires iterating memberships)\n    // For MVP, we'll keep funds in escrow and implement distribution post-hackathon\n\n    msg!(\n        \"Project {} completed! Guild {} earned {} reputation\",\n        project.name,\n        guild.name,\n        reputation_award\n    );\n    Ok(())\n}"
+  },
+  {
+   "h": "Distributing the treasury",
+   "path": "moltguild/programs/moltguild/src/instructions/distribute_prize.rs",
+   "a": 22,
+   "b": 72,
+   "code": "pub fn distribute_prize<'info>(ctx: Context<'_, '_, 'info, 'info, DistributePrize<'info>>) -> Result<()> {\n    let guild = &ctx.accounts.guild;\n    let treasury = ctx.accounts.treasury.to_account_info();\n\n    // Get treasury balance\n    let balance = treasury.lamports();\n    require!(balance > 0, DistributePrizeError::NoPrizeToDistribute);\n\n    // Validate prize splits\n    require!(!guild.prize_splits.is_empty(), DistributePrizeError::NoPrizeSplitsDefined);\n    let total: u16 = guild.prize_splits.iter().map(|s| s.percentage as u16).sum();\n    require!(total == 100, DistributePrizeError::InvalidPrizeSplits);\n\n    // Validate remaining_accounts match prize_splits\n    require_eq!(\n        ctx.remaining_accounts.len(),\n        guild.prize_splits.len(),\n        DistributePrizeError::InvalidRecipientAccounts\n    );\n\n    // Distribute to each agent based on percentage\n    // sol.college lab fix: the treasury is a System-owned PDA, so the program cannot debit it\n    // directly (upstream `try_borrow_mut_lamports` fails). Transfer via System CPI signed with the\n    // treasury seeds; the last recipient takes the rounding remainder so the PDA is emptied.\n    let guild_key = guild.key();\n    let bump = ctx.bumps.treasury;\n    let seeds: &[&[u8]] = &[b\"treasury\", guild_key.as_ref(), &[bump]];\n    let n = guild.prize_splits.len();\n    let mut paid: u64 = 0;\n    for (i, split) in guild.prize_splits.iter().enumerate() {\n        let recipient = &ctx.remaining_accounts[i];\n        require_keys_eq!(\n            recipient.key(),\n            split.agent,\n            DistributePrizeError::InvalidRecipientAccount\n        );\n        let share = if i + 1 == n { balance - paid } else { (balance as u128 * split.percentage as u128 / 100) as u64 };\n        if share > 0 {\n            anchor_lang::system_program::transfer(\n                CpiContext::new_with_signer(\n                    ctx.accounts.system_program.to_account_info(),\n                    anchor_lang::system_program::Transfer { from: treasury.clone(), to: recipient.clone() },\n                    &[seeds],\n                ),\n                share,\n            )?;\n            paid += share;\n        }\n    }\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Profile squatting.",
+   "body": "Because the owner does not sign `initialize_agent_profile`, an attacker can pre-create your profile with a misleading handle. You can edit it later with `update_agent_profile`, but cannot create your own. Make the owner a `Signer`.",
+   "security": true
+  },
+  {
+   "t": "Escrowed rewards are stranded.",
+   "body": "`create_project` moves `reward_amount` into the escrow, and `complete_project` only changes status. The lamports can never leave. Every escrow needs release and refund paths, tested.",
+   "security": true
+  },
+  {
+   "t": "Splits need not be members.",
+   "body": "`update_prize_splits` accepts any public keys, so the authority can route the whole treasury to itself. Members trust the guild authority completely.",
+   "security": true
+  },
+  {
+   "t": "Tiny shares to new accounts fail.",
+   "body": "A transfer that creates a system account must leave it rent-exempt (890,880 lamports for zero data). A small share to an unfunded recipient makes the whole distribution fail."
+  },
+  {
+   "t": "`unwrap()` on counters.",
+   "body": "`checked_add(1).unwrap()` panics instead of returning a named error; prefer `ok_or(...)?` for readable failures."
+  }
+ ],
+ "exercise": {
+  "h": "squat a profile and strand an escrow",
+  "steps": [
+   "Open [the MoltGuild console](/dapps/moltguild/) on Devnet. Run `initialize_agent_profile` with `owner` set to a second address you control (not the connected wallet), a handle, a bio and `[\"rust\"]` as skills.",
+   "List **AgentProfile** accounts: the profile’s `owner` is the second address although that wallet never signed.",
+   "Run `create_guild` with a short name and public visibility, then `create_project` in it with `reward_amount` 1000000.",
+   "Look up the project’s escrow address in the explorer: it holds 0.001 SOL.",
+   "Run `complete_project` and check the escrow again."
+  ],
+  "expect": [
+   "Step 1 succeeds, paid by your connected wallet.",
+   "After `complete_project` the project shows `status` completed and the guild gained 100 reputation, but the escrow still holds 0.001 SOL."
+  ],
+  "stretch": "Write a `release_project_reward` instruction: which seeds sign, who receives the lamports and which status check prevents paying twice?"
+ },
+ "check": [
+  {
+   "q": "Why can anyone create a profile for any owner?",
+   "a": "`owner` is an unchecked `AccountInfo` used only as a seed; only `payer` must sign. Requiring `owner: Signer` would fix it."
+  },
+  {
+   "q": "How can lamports leave a system-owned PDA?",
+   "a": "Only by the program that derives it calling the System Program’s transfer with `invoke_signed` and the PDA’s seeds."
+  },
+  {
+   "q": "Why does the last split get `balance - paid` rather than its percentage?",
+   "a": "Integer division rounds down, so the remainder from earlier shares would be left in the treasury; giving it to the last recipient empties the treasury exactly."
+  },
+  {
+   "q": "What happens to a project’s reward after `complete_project`?",
+   "a": "Nothing: it stays in the escrow PDA because no instruction transfers it out."
+  }
+ ]
+}

@@ -1,0 +1,124 @@
+{
+ "learn": [
+  "Hold funds and policy in one program-owned PDA and move lamports out of it by direct balance edits.",
+  "Gate an agent’s spending with signer, amount and target-program checks before a CPI.",
+  "Forward arbitrary instruction data to an allowlisted program with `invoke` and `remaining_accounts`.",
+  "Know what delegating an account to a MagicBlock ephemeral rollup changes, and what a per-call limit fails to stop."
+ ],
+ "prereqs": [
+  "Foundations 1.3 (instructions and programs) and 1.4 (atomicity).",
+  "Lesson 7.1 (Allowance) or 6.1 (AgentEscrow) for PDA-held funds.",
+  "A Devnet wallet with about 0.01 SOL."
+ ],
+ "know": "If you have issued a corporate card: a per-transaction cap and an approved-merchant list. The firewall is that card for an AI agent: the owner funds a vault, the agent key may spend up to `spend_limit` per call and may call only one program.",
+ "concepts": [
+  {
+   "h": "Policy and money in one account",
+   "body": [
+    "`FirewallPolicy` at `[\"vault\", owner]` stores the owner, the agent key, the spend cap and the one allowed target program, and its lamport balance is the vault. Because this program owns the account, it can debit lamports by editing the balance directly, without a System Program transfer. The runtime still requires the account to stay rent-exempt, so the last ~0.0015 SOL can never leave."
+   ]
+  },
+  {
+   "h": "A guarded CPI",
+   "body": [
+    "`execute_hook` is signed by the agent. It checks the agent key, that `target_program` equals `allowed_target`, that `lamports_out <= spend_limit` and that the recipient is not the vault, then pays the recipient and forwards `inner_data` with all `remaining_accounts` to the target program. The vault never signs that CPI (`invoke`, not `invoke_signed`), so the target cannot spend from the vault itself."
+   ]
+  },
+  {
+   "h": "Ephemeral rollups",
+   "body": [
+    "`delegate` hands ownership of the vault account to MagicBlock’s delegation program so a rollup validator can process `execute_hook` at low latency; `commit` writes the rollup state back to Solana and `undelegate` returns ownership. While delegated, the base-layer copy is locked. The hosted devnet run exercised only the base-layer path."
+   ]
+  }
+ ],
+ "walk_intro": "From `programs/agent_firewall/src/lib.rs` (Anchor with `ephemeral-rollups-sdk`).",
+ "walk": [
+  {
+   "h": "Accounts for the hook",
+   "path": "programs/agent_firewall/src/lib.rs",
+   "a": 276,
+   "b": 287,
+   "after": [
+    "`target_program` and `recipient` are unchecked accounts; their checks are in the handler. The vault is re-derived from its stored owner and bump."
+   ],
+   "code": "#[derive(Accounts)]\npub struct ExecuteHook<'info> {\n    pub agent: Signer<'info>,\n    #[account(mut, seeds = [VAULT_SEED, vault.owner.as_ref()], bump = vault.bump)]\n    pub vault: Account<'info, FirewallPolicy>,\n    pub system_program: Program<'info, System>,\n    /// CHECK: Must equal `vault.allowed_target` (checked in instruction).\n    pub target_program: UncheckedAccount<'info>,\n    /// CHECK: Receives SOL from vault.\n    #[account(mut)]\n    pub recipient: UncheckedAccount<'info>,\n}"
+  },
+  {
+   "h": "Checks, payout, then the CPI",
+   "path": "programs/agent_firewall/src/lib.rs",
+   "a": 172,
+   "b": 216,
+   "after": [
+    "`checked_sub` turns an overdraw into `InsufficientFunds`. Forwarding `a.is_signer` only passes through signatures already on the outer transaction, such as the agent’s."
+   ],
+   "code": "    pub fn execute_hook(ctx: Context<ExecuteHook>, lamports_out: u64, inner_data: Vec<u8>) -> Result<()> {\n        require_keys_eq!(ctx.accounts.agent.key(), ctx.accounts.vault.agent, ErrorCode::UnauthorizedAgent);\n        require_keys_eq!(\n            ctx.accounts.target_program.key(),\n            ctx.accounts.vault.allowed_target,\n            ErrorCode::UnauthorizedTarget\n        );\n        require!(lamports_out <= ctx.accounts.vault.spend_limit, ErrorCode::Blocked);\n        require_keys_neq!(ctx.accounts.recipient.key(), ctx.accounts.vault.key(), ErrorCode::InvalidRecipient);\n\n        // Move lamports without SystemProgram::transfer: the vault PDA holds policy data, and the\n        // system program rejects `Transfer` when `from` carries data (\"from must not carry data\").\n        let vault_ai = ctx.accounts.vault.to_account_info();\n        let recipient_ai = ctx.accounts.recipient.to_account_info();\n        **vault_ai.try_borrow_mut_lamports()? = vault_ai\n            .lamports()\n            .checked_sub(lamports_out)\n            .ok_or(ProgramError::InsufficientFunds)?;\n        **recipient_ai.try_borrow_mut_lamports()? = recipient_ai\n            .lamports()\n            .checked_add(lamports_out)\n            .ok_or(ProgramError::ArithmeticOverflow)?;\n\n        if !inner_data.is_empty() || !ctx.remaining_accounts.is_empty() {\n            let metas: Vec<AccountMeta> = ctx\n                .remaining_accounts\n                .iter()\n                .map(|a| {\n                    if a.is_writable {\n                        AccountMeta::new(*a.key, a.is_signer)\n                    } else {\n                        AccountMeta::new_readonly(*a.key, a.is_signer)\n                    }\n                })\n                .collect();\n            let ix = anchor_lang::solana_program::instruction::Instruction {\n                program_id: ctx.accounts.target_program.key(),\n                accounts: metas,\n                data: inner_data,\n            };\n            invoke(&ix, ctx.remaining_accounts)?;\n        }\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Owner-only policy changes",
+   "path": "programs/agent_firewall/src/lib.rs",
+   "a": 219,
+   "b": 248,
+   "after": [
+    "`UpdatePolicy` relies on `has_one = owner` and does not re-check the seeds. That is safe here because `Account<FirewallPolicy>` checks the program owner and discriminator, and `has_one` binds the signer to the stored owner."
+   ],
+   "code": "#[derive(Accounts)]\npub struct Initialize<'info> {\n    #[account(mut)]\n    pub owner: Signer<'info>,\n    #[account(\n        init,\n        payer = owner,\n        space = 8 + FirewallPolicy::INIT_SPACE,\n        seeds = [VAULT_SEED, owner.key().as_ref()],\n        bump\n    )]\n    pub vault: Account<'info, FirewallPolicy>,\n    pub system_program: Program<'info, System>,\n}\n\n#[derive(Accounts)]\npub struct UpdatePolicy<'info> {\n    #[account(mut, has_one = owner)]\n    pub vault: Account<'info, FirewallPolicy>,\n    pub owner: Signer<'info>,\n}\n\n#[derive(Accounts)]\npub struct Deposit<'info> {\n    #[account(mut, seeds = [VAULT_SEED, vault.owner.as_ref()], bump = vault.bump)]\n    pub vault: Account<'info, FirewallPolicy>,\n    #[account(mut, address = vault.owner)]\n    pub owner: Signer<'info>,\n    pub system_program: Program<'info, System>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "A per-call cap is not a budget.",
+   "body": "Nothing limits how many times the agent calls `execute_hook`. A compromised agent key drains the vault in `balance ÷ spend_limit` transactions. Track spending per period (amount and window start) in the policy and reset it on a clock.",
+   "security": true
+  },
+  {
+   "t": "The recipient is not allowlisted.",
+   "body": "Only the CPI target is checked. The agent can send `lamports_out` to its own wallet and pass empty `inner_data`. Pin recipients, or require the payout to go to an account the target program owns.",
+   "security": true
+  },
+  {
+   "t": "Forwarded accounts are caller-chosen.",
+   "body": "Whatever accounts the agent passes in `remaining_accounts` reach the target program. The allowlisted program must itself validate them; the firewall only chooses which program runs."
+  },
+  {
+   "t": "Rent floor.",
+   "body": "Draining below the rent-exempt minimum fails at the end of the transaction with an insufficient-funds-for-rent error, even though `checked_sub` passed."
+  },
+  {
+   "t": "Delegated state is elsewhere.",
+   "body": "While the vault is delegated, read it from the rollup endpoint; the base-layer account is stale until `commit`."
+  }
+ ],
+ "exercise": {
+  "h": "create a policy and read a guarded spend",
+  "steps": [
+   "Open [the Agent Firewall console](/dapps/agent-firewall/), choose Devnet and connect.",
+   "Run `initialize` with `agent` = your own address, `spend_limit` = `2000000`, `allowed_target` = `HNJzGkkbyneDBD6xD8XjLsdhoDmKnjkdBvfHUW6MWtHP` (the lab’s mock swap program).",
+   "Click **List FirewallPolicy accounts** and find yours. Copy its address.",
+   "Run `update_policy` with the vault address, the same agent and target, and `spend_limit` = `500000`. List again and confirm the change.",
+   "Open the lesson’s Proof section below and follow the `execute_hook` transaction to the explorer. In the balance changes, find the vault debit of 3,000,000 lamports and the recipient credit; in the instruction list, find the inner call to the mock swap program."
+  ],
+  "expect": [
+   "Your policy shows `spendLimit` 500000 after the update and the vault holds only its rent.",
+   "In the explorer, the inner instruction’s program is the allowed target, and no System Program transfer appears for the payout, because the program edited balances directly."
+  ],
+  "stretch": "Add `spent_this_epoch: u64` and `epoch_start: i64` to `FirewallPolicy` and write the three lines in `execute_hook` that enforce a daily budget."
+ },
+ "check": [
+  {
+   "q": "Why can `execute_hook` debit the vault without calling the System Program?",
+   "a": "The vault is owned by the firewall program, and a program may decrease the lamports of accounts it owns. The System Program is only needed to move lamports out of system-owned accounts such as wallets."
+  },
+  {
+   "q": "The policy caps each call at 0.005 SOL. How much can a stolen agent key take from a vault holding 1 SOL?",
+   "a": "Everything above the rent-exempt minimum, in about 200 calls, because there is no per-period limit and the recipient is unchecked."
+  },
+  {
+   "q": "Can the target program spend from the vault during the CPI?",
+   "a": "No. The firewall uses `invoke` without PDA signer seeds, so the vault is not a signer in the CPI, and the target program does not own the vault."
+  },
+  {
+   "q": "What does `delegate` change about where the vault’s state lives?",
+   "a": "Ownership moves to MagicBlock’s delegation program and a rollup validator processes transactions against it. The base-layer account is locked and stale until `commit` or `undelegate` writes the state back."
+  }
+ ]
+}

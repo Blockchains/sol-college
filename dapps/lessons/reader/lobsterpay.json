@@ -1,0 +1,127 @@
+{
+ "learn": [
+  "Give an AI agent a spending key that can only move tokens within an owner-set policy.",
+  "Read allowlist and limit checks and spot where empty or zero values mean “allow everything”.",
+  "Implement a calendar-day spending window and see why one counter across several mints is a unit error.",
+  "Pay the agent’s transaction fees from a prepaid fee vault by moving lamports directly."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (SPL tokens and associated token accounts).",
+  "Lesson 7.10 (Seedless Agent Wallet) for another delegated-key wallet.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on): every LobsterPay instruction takes a struct argument and the vault PDA references its own owner field."
+ ],
+ "know": "A company card with spending controls is the model: the cardholder (the agent) can pay, but the account owner decides which merchants, which currencies and how much per purchase and per day, and can freeze the card instantly. LobsterPay is that card for an agent’s token vault.",
+ "concepts": [
+  {
+   "h": "Owner, agent and vault",
+   "body": [
+    "The vault PDA `[\"vault\", owner]` owns the tokens through associated token accounts. Its `Policy` PDA `[\"policy\", vault]` names one `authorized_agent`, a bit mask of allowed actions (swap 1, pay 2, x402 4), up to eight allowed mints and destinations, a per-transaction cap, a daily cap and a pause flag. Either the owner or the agent may execute payments; only the owner can change the policy, withdraw or pause."
+   ]
+  },
+  {
+   "h": "A payment is a checklist, then two transfers",
+   "body": [
+    "`execute_pay_exact` checks the signer, pause flag, action bit, mint, the destination token account’s owner, that the three token accounts are distinct, the per-transaction cap and the daily window. It then signs two `transfer_checked` CPIs with the vault’s seeds: the net amount to the destination and a 1.5% service fee to the treasury token account, whose owner must equal a constant in the program."
+   ]
+  },
+  {
+   "h": "Fee reimbursement",
+   "body": [
+    "The agent pays SOL for every transaction it sends. The owner prefunds a `fee_vault` PDA, and each successful payment moves up to 10,000 lamports from it to the agent by editing lamport balances directly, which is allowed because the program owns the fee vault. Payments stop with `InsufficientFeeBalance` when it falls below 0.0015 SOL."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/lobsterpay/src/`.",
+ "walk": [
+  {
+   "h": "The policy checks",
+   "path": "programs/lobsterpay/src/instructions/execute_pay_exact.rs",
+   "a": 77,
+   "b": 136,
+   "code": "pub fn handler(ctx: Context<ExecutePayExact>, params: ExecutePayExactParams) -> Result<()> {\n    let policy = &mut ctx.accounts.policy;\n    let vault = &ctx.accounts.vault;\n\n    // Guard: authority must be owner OR authorized agent\n    require!(\n        policy.is_authorized(&ctx.accounts.authority.key()),\n        LobsterPayError::Unauthorized\n    );\n\n    // Guard: not paused\n    require!(!policy.paused, LobsterPayError::VaultPaused);\n\n    // Guard: action allowed\n    require!(\n        policy.is_action_allowed(ACTION_PAY_EXACT),\n        LobsterPayError::ActionNotAllowed\n    );\n\n    // Guard: mint allowed\n    require!(\n        policy.is_mint_allowed(&ctx.accounts.mint.key()),\n        LobsterPayError::MintNotAllowed\n    );\n\n    // Guard: destination allowed (check owner of destination token account)\n    let dest_owner = ctx.accounts.destination_token_account.owner;\n    require!(\n        policy.is_destination_allowed(&dest_owner),\n        LobsterPayError::DestinationNotAllowed\n    );\n\n    // Guard: no duplicate account aliasing - vault can't pay itself\n    require!(\n        ctx.accounts.vault_token_account.key() != ctx.accounts.destination_token_account.key(),\n        LobsterPayError::DuplicateAccountAliasing\n    );\n    require!(\n        ctx.accounts.vault_token_account.key() != ctx.accounts.treasury_token_account.key(),\n        LobsterPayError::DuplicateAccountAliasing\n    );\n    require!(\n        ctx.accounts.destination_token_account.key() != ctx.accounts.treasury_token_account.key(),\n        LobsterPayError::DuplicateAccountAliasing\n    );\n\n    // Guard: amount > 0\n    require!(params.amount > 0, LobsterPayError::InvalidAmount);\n\n    // Guard: per-tx limit (applies to gross amount)\n    if policy.max_per_tx_amount_atomic > 0 {\n        require!(\n            params.amount <= policy.max_per_tx_amount_atomic,\n            LobsterPayError::AmountExceedsPerTxLimit\n        );\n    }\n\n    // Guard: daily limit (tracks gross amount)\n    let clock = Clock::get()?;\n    policy.check_and_update_daily_limit(params.amount, clock.unix_timestamp)?;"
+  },
+  {
+   "h": "Empty means allow all",
+   "path": "programs/lobsterpay/src/state.rs",
+   "a": 51,
+   "b": 67,
+   "code": "    pub fn is_authorized(&self, signer: &Pubkey) -> bool {\n        *signer == self.owner || *signer == self.authorized_agent\n    }\n\n    pub fn is_mint_allowed(&self, mint: &Pubkey) -> bool {\n        if self.allowed_mint_count == 0 {\n            return true; // empty = allow all\n        }\n        self.allowed_mints[..self.allowed_mint_count as usize].contains(mint)\n    }\n\n    pub fn is_destination_allowed(&self, dest: &Pubkey) -> bool {\n        if self.allowed_destination_count == 0 {\n            return true;\n        }\n        self.allowed_destinations[..self.allowed_destination_count as usize].contains(dest)\n    }"
+  },
+  {
+   "h": "The day window",
+   "path": "programs/lobsterpay/src/state.rs",
+   "a": 81,
+   "b": 100,
+   "code": "    pub fn check_and_update_daily_limit(\n        &mut self,\n        amount: u64,\n        current_ts: i64,\n    ) -> Result<()> {\n        use crate::errors::LobsterPayError;\n\n        // 0 = no limit enforced. Owner must set a non-zero\n        // daily_limit_amount_atomic to enable daily-limit enforcement.\n        if self.daily_limit_amount_atomic == 0 {\n            return Ok(());\n        }\n\n        // Reset window using aligned day boundaries to prevent double-spend\n        // at window edges. Each window is [aligned_start, aligned_start + 86400).\n        let aligned_start = current_ts - (current_ts % SECONDS_PER_DAY);\n        if aligned_start > self.daily_window_start_ts {\n            self.daily_window_start_ts = aligned_start;\n            self.daily_spent_amount_atomic = 0;\n        }"
+  },
+  {
+   "h": "Fee and reimbursement",
+   "path": "programs/lobsterpay/src/instructions/execute_pay_exact.rs",
+   "a": 155,
+   "b": 245,
+   "code": "    let service_fee = (params.amount as u128)\n        .checked_mul(SERVICE_FEE_BPS as u128)\n        .ok_or(LobsterPayError::ArithmeticOverflow)?\n        .checked_div(BPS_DENOMINATOR as u128)\n        .ok_or(LobsterPayError::ArithmeticOverflow)? as u64;\n\n    let net_amount = params\n        .amount\n        .checked_sub(service_fee)\n        .ok_or(LobsterPayError::ArithmeticOverflow)?;\n\n    // ── Execute both transfers with vault PDA signing ──\n    let owner_key = vault.owner.key();\n    let seeds: &[&[u8]] = &[VAULT_SEED, owner_key.as_ref(), &[vault.bump]];\n    let signer_seeds = &[seeds];\n\n    // Transfer net amount to destination\n    token_interface::transfer_checked(\n        CpiContext::new_with_signer(\n            ctx.accounts.token_program.to_account_info(),\n            TransferChecked {\n                from: ctx.accounts.vault_token_account.to_account_info(),\n                mint: ctx.accounts.mint.to_account_info(),\n                to: ctx.accounts.destination_token_account.to_account_info(),\n                authority: ctx.accounts.vault.to_account_info(),\n            },\n            signer_seeds,\n        ),\n        net_amount,\n        ctx.accounts.mint.decimals,\n    )?;\n\n    // Transfer service fee to treasury (skip if fee is 0 from rounding)\n    if service_fee > 0 {\n        token_interface::transfer_checked(\n            CpiContext::new_with_signer(\n                ctx.accounts.token_program.to_account_info(),\n                TransferChecked {\n                    from: ctx.accounts.vault_token_account.to_account_info(),\n                    mint: ctx.accounts.mint.to_account_info(),\n                    to: ctx.accounts.treasury_token_account.to_account_info(),\n                    authority: ctx.accounts.vault.to_account_info(),\n                },\n                signer_seeds,\n            ),\n            service_fee,\n            ctx.accounts.mint.decimals,\n        )?;\n\n        emit!(ServiceFeeCollected {\n            vault: vault.key(),\n            mint: ctx.accounts.mint.key(),\n            amount: service_fee,\n            treasury: expected_treasury,\n        });\n    }\n\n    emit!(PaymentExecuted {\n        vault: vault.key(),\n        mint: ctx.accounts.mint.key(),\n        destination: dest_owner,\n        gross_amount: params.amount,\n        net_amount,\n        service_fee,\n        request_hash: params.request_hash,\n    });\n\n    // ── Reimburse the tx fee payer from fee_vault ──\n    // The vault pays its own gas. The authority (tx fee payer) gets back\n    // FEE_REIMBURSEMENT_LAMPORTS from the fee_vault PDA, bounded so the\n    // relayer can't drain the vault beyond actual tx cost. Uses direct\n    // lamport manipulation (both accounts are program-writable under this\n    // instruction context) instead of a System::transfer CPI - cheaper\n    // compute and doesn't require PDA seeds for a transfer from an\n    // account the program owns.\n    let fee_vault_info = ctx.accounts.fee_vault.to_account_info();\n    let fee_vault_current = fee_vault_info.lamports();\n    let rent = Rent::get()?;\n    let fee_vault_min_rent = rent.minimum_balance(fee_vault_info.data_len());\n    let available_for_reimbursement = fee_vault_current.saturating_sub(fee_vault_min_rent);\n    let reimbursement = FEE_REIMBURSEMENT_LAMPORTS.min(available_for_reimbursement);\n\n    if reimbursement > 0 {\n        let authority_info = ctx.accounts.authority.to_account_info();\n        **fee_vault_info.try_borrow_mut_lamports()? = fee_vault_current\n            .checked_sub(reimbursement)\n            .ok_or(LobsterPayError::ArithmeticOverflow)?;\n        **authority_info.try_borrow_mut_lamports()? = authority_info\n            .lamports()\n            .checked_add(reimbursement)\n            .ok_or(LobsterPayError::ArithmeticOverflow)?;"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Fail-open defaults.",
+   "body": "An empty mint or destination list allows every mint or destination, and a zero cap means no cap. A freshly initialised vault with default values lets the agent send anything anywhere. Set the lists and caps in `initialize_vault`.",
+   "security": true
+  },
+  {
+   "t": "One daily counter for all mints.",
+   "body": "The daily limit is a raw atomic amount summed across mints. 1,000,000 is 1 USDC but 0.001 of a 9-decimal token, so a single cap cannot mean the same thing for several mints. Allow one mint per vault or keep per-mint counters.",
+   "security": true
+  },
+  {
+   "t": "`request_hash` is not replay protection.",
+   "body": "The hash is only emitted in an event; the program does not store or reject repeats. An agent tricked into paying the same invoice twice will pay twice.",
+   "security": true
+  },
+  {
+   "t": "Day boundaries.",
+   "body": "The window resets at 00:00 UTC, so an agent can spend the full cap just before midnight and again just after."
+  },
+  {
+   "t": "Swaps are stubbed.",
+   "body": "`execute_swap_exact_in` always returns `UnsupportedFeature`; the action bit does nothing yet."
+  }
+ ],
+ "exercise": {
+  "h": "set a policy and hit its limits",
+  "intro": [
+   "Use the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) with slug `lobsterpay` and program `2Rc85XXSoahDHscAVhvxVczBX5Csy3p7Tf7MnqPs81Ju`. Create a devnet SPL mint with `spl-token create-token` and mint 100 tokens to your wallet."
+  ],
+  "steps": [
+   "Call `initializeVault` with your mint as the only allowed mint, a second wallet’s address as the only destination, `maxPerTxAmountAtomic` 5 tokens, a daily limit of 8 tokens and the pay action allowed (field names are in the IDL’s `InitializeVaultParams`). Then `initializeFeeVault` and `depositFees` with 2,000,000 lamports.",
+   "Call `ensureVaultTokenAccount` for the mint and transfer 20 tokens into the vault’s associated token account with `spl-token transfer`.",
+   "Call `executePayExact` for 4 tokens to the second wallet’s token account; for the treasury account, create an associated token account for the treasury key in the program’s constants.",
+   "Try 6 tokens, then 4 tokens twice more.",
+   "Call `emergencyPause` and try a 1-token payment."
+  ],
+  "expect": [
+   "The first payment delivers 3.94 tokens and 0.06 to the treasury, and your SOL balance gets up to 10,000 lamports back from the fee vault.",
+   "6 tokens fails with `AmountExceedsPerTxLimit`; the third 4-token payment fails with `AmountExceedsDailyLimit` (4 + 4 + 4 > 8).",
+   "After pausing, payments fail with `VaultPaused`."
+  ],
+  "stretch": "Re-initialise a vault from another wallet with empty lists and zero limits and confirm the agent can pay any destination."
+ },
+ "check": [
+  {
+   "q": "Who can call `execute_pay_exact`?",
+   "a": "The vault owner or the single `authorized_agent` in the policy (`policy.is_authorized`)."
+  },
+  {
+   "q": "What happens with an empty destination allowlist?",
+   "a": "`is_destination_allowed` returns true for every destination: empty means allow all."
+  },
+  {
+   "q": "Why is a single daily limit unsafe for several mints?",
+   "a": "It is compared with raw atomic amounts, and the value of one atomic unit depends on each mint’s decimals and price, so the cap means very different amounts per mint."
+  },
+  {
+   "q": "How does the program pay the agent back without a system transfer?",
+   "a": "The fee vault is owned by the LobsterPay program, so the program may decrease its lamports and credit the signer directly, keeping the fee vault above rent-exempt minimum."
+  }
+ ]
+}

@@ -1,0 +1,132 @@
+{
+ "learn": [
+  "Run a unidirectional payment channel: lock a deposit once, pay per request with off-chain signed vouchers, settle once.",
+  "Verify an ed25519 signature over a structured message inside a program, and choose between in-program verification and the native Ed25519 program.",
+  "Close a PDA-owned token vault and the channel account and route the rent back to the right party.",
+  "Reason about the races and replays a channel must survive: timeouts, re-used channel ids and who chooses the voucher."
+ ],
+ "prereqs": [
+  "Foundations 1.4 (atomicity) and 1.7 (protecting state transitions).",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`.",
+  "A Devnet wallet with a little SOL and some devnet USDC from Circle’s faucet (faucet.circle.com, Solana Devnet)."
+ ],
+ "know": "If you have opened a bar tab: you hand over a card once, order many drinks, and the bar charges the total at the end. A payment channel is a bar tab on chain. The deposit is the card hold, each signed voucher is a running total you initial, and settlement charges the last total and releases the rest.",
+ "concepts": [
+  {
+   "h": "Why channels",
+   "body": [
+    "An AI agent calling a paid API thousands of times cannot afford a transaction per call: each costs at least 5,000 lamports and a few hundred milliseconds. With a channel, the agent opens a PDA `[\"channel\", agent, channel_id]` and moves a deposit into an associated token vault owned by that PDA. For each request it signs a message saying “the total owed so far is N”. Only the latest voucher matters, so the gateway keeps one and settles it in a single transaction."
+   ]
+  },
+  {
+   "h": "The voucher format",
+   "body": [
+    "The signed message is 40 bytes: the 32-byte `channel_id` followed by the cumulative amount as a little-endian `u64`. `settle` rebuilds those bytes and checks the agent’s ed25519 signature over them with the `brine_ed25519` crate, which verifies in BPF code. The alternative most Solana programs use is to put an instruction for the native Ed25519 program in the same transaction and read it back through the Instructions sysvar; that is cheaper in compute units but more code to get right."
+   ]
+  },
+  {
+   "h": "Settlement and timeout",
+   "body": [
+    "The gateway named at opening calls `settle`: the provider gets the cumulative amount, the agent gets the rest, the vault is closed and `close = agent` closes the channel, sending both rents to the agent. If the gateway never settles, the agent can call `claim_refund` after `created_at + timeout_seconds` and take the whole deposit back. The provider must therefore settle before the timeout; after it, signed vouchers are worthless."
+   ]
+  }
+ ],
+ "walk_intro": "The deployed program is `programs/conduit-contracts/programs/escrow/src/lib.rs` (Anchor).",
+ "walk": [
+  {
+   "h": "Opening: deposit into a vault the channel owns",
+   "path": "programs/conduit-contracts/programs/escrow/src/lib.rs",
+   "a": 257,
+   "b": 295,
+   "code": "#[derive(Accounts)]\n#[instruction(channel_id: [u8; 32])]\npub struct OpenChannel<'info> {\n    #[account(mut)]\n    pub agent: Signer<'info>,\n\n    #[account(\n        init,\n        payer = agent,\n        space = 8 + Channel::INIT_SPACE,\n        seeds = [b\"channel\", agent.key().as_ref(), channel_id.as_ref()],\n        bump\n    )]\n    pub channel: Account<'info, Channel>,\n\n    pub usdc_mint: Account<'info, Mint>,\n\n    /// Agent's USDC account funding the deposit. The ATA constraints pin both\n    /// the mint and the owner.\n    #[account(\n        mut,\n        associated_token::mint = usdc_mint,\n        associated_token::authority = agent,\n    )]\n    pub agent_token_account: Account<'info, TokenAccount>,\n\n    /// Vault owned by the channel PDA. Created here.\n    #[account(\n        init,\n        payer = agent,\n        associated_token::mint = usdc_mint,\n        associated_token::authority = channel,\n    )]\n    pub vault: Account<'info, TokenAccount>,\n\n    pub associated_token_program: Program<'info, AssociatedToken>,\n    pub token_program: Program<'info, Token>,\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Settling: verify the voucher, split, close",
+   "path": "programs/conduit-contracts/programs/escrow/src/lib.rs",
+   "a": 97,
+   "b": 134,
+   "after": [
+    "`settled = true` is written before the transfers. Because the channel is closed at the end of the instruction anyway, the flag mainly documents intent; a failed transfer reverts everything."
+   ],
+   "code": "    pub fn settle(\n        ctx: Context<Settle>,\n        cumulative_amount: u64,\n        signature: [u8; 64],\n    ) -> Result<()> {\n        let channel = &ctx.accounts.channel;\n\n        // Single-settle guard: never release funds twice.\n        require!(!channel.settled, EscrowError::AlreadySettled);\n        // No overdraw: the IOU can never exceed what was deposited.\n        require!(\n            cumulative_amount <= channel.deposit_amount,\n            EscrowError::Overdraw\n        );\n\n        // Reconstruct the exact 40 bytes the agent signed off-chain and verify\n        // the signature against the channel owner's key. brine-ed25519 performs\n        // the curve25519 verification at runtime, so the dynamic amount is fine.\n        let mut message = [0u8; 40];\n        message[..32].copy_from_slice(&channel.channel_id);\n        message[32..].copy_from_slice(&cumulative_amount.to_le_bytes());\n        brine_ed25519::sig_verify(&channel.agent.to_bytes(), &signature, &message)\n            .map_err(|_| error!(EscrowError::InvalidSignature))?;\n\n        let refund_amount = channel\n            .deposit_amount\n            .checked_sub(cumulative_amount)\n            .ok_or(EscrowError::MathOverflow)?;\n\n        // Read all fields we need BEFORE mutating (satisfies borrow checker).\n        let agent_key = channel.agent;\n        let channel_id = channel.channel_id;\n        let bump = channel.bump;\n\n        // SECURITY: mark as settled BEFORE any CPI transfers (reentrancy defense).\n        // Even though Solana's runtime prevents true reentrancy, this is defense-in-\n        // depth: the state is consistent before external calls are made.\n        ctx.accounts.channel.settled = true;"
+  },
+  {
+   "h": "Who may settle",
+   "path": "programs/conduit-contracts/programs/escrow/src/lib.rs",
+   "a": 297,
+   "b": 317,
+   "after": [
+    "`has_one = gateway` and `has_one = provider` bind the signer and the recipient to the values the agent chose at opening. The agent account is constrained by `address`, so rent cannot be redirected."
+   ],
+   "code": "#[derive(Accounts)]\npub struct Settle<'info> {\n    /// Only the channel's recorded gateway may settle. Marked `mut` because it\n    /// is the rent payer for the `init_if_needed` provider/agent token accounts.\n    #[account(mut)]\n    pub gateway: Signer<'info>,\n\n    #[account(\n        mut,\n        seeds = [b\"channel\", channel.agent.as_ref(), channel.channel_id.as_ref()],\n        bump = channel.bump,\n        has_one = gateway @ EscrowError::Unauthorized,\n        has_one = provider @ EscrowError::ProviderMismatch,\n        close = agent,\n    )]\n    pub channel: Account<'info, Channel>,\n\n    /// Channel owner. Not a signer here; receives rent + refund. Pinned to\n    /// `channel.agent` via the seeds and the token-account constraint below.\n    #[account(mut, address = channel.agent @ EscrowError::AgentMismatch)]\n    pub agent: SystemAccount<'info>,"
+  },
+  {
+   "h": "Refund after timeout",
+   "path": "programs/conduit-contracts/programs/escrow/src/lib.rs",
+   "a": 188,
+   "b": 197,
+   "code": "    pub fn claim_refund(ctx: Context<ClaimRefund>) -> Result<()> {\n        let channel = &ctx.accounts.channel;\n        require!(!channel.settled, EscrowError::AlreadySettled);\n\n        let now = Clock::get()?.unix_timestamp;\n        let deadline = channel\n            .created_at\n            .checked_add(channel.timeout_seconds)\n            .ok_or(EscrowError::MathOverflow)?;\n        require!(now >= deadline, EscrowError::TimeoutNotReached);"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Voucher replay across re-opened channels.",
+   "body": "The message binds only `channel_id` and the amount. After a channel is settled and closed, the agent can open a new channel with the same id, and every old voucher verifies again. Include a nonce or the channel’s creation time in the message, or forbid id reuse.",
+   "security": true
+  },
+  {
+   "t": "Timeout race.",
+   "body": "Once the timeout passes, the agent can call `claim_refund` even though the provider holds a valid voucher. Providers must settle well before `created_at + timeout_seconds`; a 1-second minimum timeout is only useful for tests.",
+   "security": true
+  },
+  {
+   "t": "The gateway picks the voucher.",
+   "body": "Nothing forces the gateway to settle the highest voucher. A gateway that colludes with the agent can settle a lower one and short the provider. The provider trusts the gateway it was paired with.",
+   "security": true
+  },
+  {
+   "t": "No message domain.",
+   "body": "The voucher does not include the program id. Any other program that verifies the same 40-byte layout would accept the agent’s vouchers. Prefix messages with a fixed domain string."
+  },
+  {
+   "t": "Compute cost.",
+   "body": "In-program ed25519 verification uses a large share of the default 200,000 compute units per instruction; request more with a ComputeBudget instruction if settle fails with an exceeded-budget error."
+  }
+ ],
+ "exercise": {
+  "h": "open a channel and take the refund path",
+  "intro": [
+   "`open_channel` works in the console, but `claim_refund` derives the channel from its own `channel_id` field, which the console cannot fill. Do this one from a script using the recipe in [Lesson 5.5](/lessons/nomad-passport/#hands-on), with slug `agentpay-conduit` and program `12pVEX65Q9JsGFNNu6sJufwmWyqHqLprL7zjDbw8mXNH`."
+  ],
+  "steps": [
+   "Fund your file wallet with devnet SOL and 1 devnet USDC from Circle’s faucet (mint `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`).",
+   "In the script, pick `const id = [...Array(31).fill(0), 7]` and derive `channel = PublicKey.findProgramAddressSync([Buffer.from('channel'), wallet.toBuffer(), Buffer.from(id)], program.programId)[0]`.",
+   "Call `program.methods.openChannel(id, new anchor.BN(500000), provider, gateway, new anchor.BN(60)).accountsPartial({ usdcMint }).rpc()` with any two other addresses as provider and gateway. Check the channel with **List Channel accounts** in [the console](/dapps/agentpay-conduit/).",
+   "Immediately call `program.methods.claimRefund().accountsPartial({ channel, usdcMint }).rpc()` and catch the error.",
+   "Wait 60 seconds and call it again."
+  ],
+  "expect": [
+   "The early refund fails with `TimeoutNotReached`.",
+   "After the timeout the refund succeeds, the 0.5 USDC returns, and the channel disappears from the list because it was closed with its rent returned to the agent."
+  ],
+  "stretch": "Build the 40-byte voucher for 120000 with `Buffer.concat([Buffer.from(id), u64le(120000n)])`, sign it with a test keypair using `tweetnacl.sign.detached`, and show that changing one byte of the amount makes `nacl.sign.detached.verify` fail."
+ },
+ "check": [
+  {
+   "q": "Why does the voucher carry a cumulative total instead of the price of one request?",
+   "a": "So only the latest voucher matters. The gateway keeps one message, and a lost or reordered voucher never under- or over-pays, because each supersedes the previous one."
+  },
+  {
+   "q": "What exactly does the agent sign?",
+   "a": "40 bytes: the 32-byte `channel_id` followed by the cumulative amount as a little-endian `u64`."
+  },
+  {
+   "q": "The gateway goes offline and the timeout passes. What can the agent do, and what does the provider lose?",
+   "a": "The agent calls `claim_refund` and recovers the whole deposit. The provider loses everything it served on that channel, because vouchers can only be settled while the channel is open."
+  },
+  {
+   "q": "How can an old voucher be replayed, and how would you prevent it?",
+   "a": "After settlement the channel account is closed, so the agent can reopen a channel with the same id and old vouchers verify again. Add a per-channel nonce or creation timestamp to the signed message, or a domain prefix plus program id."
+  }
+ ]
+}

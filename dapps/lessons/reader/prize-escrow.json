@@ -1,0 +1,145 @@
+{
+ "learn": [
+  "Pay many winners from one escrow by publishing a Merkle root instead of a list, and let each winner claim with a proof.",
+  "Build and verify a sorted-pair keccak-256 Merkle tree with a domain-separated, prefixed leaf.",
+  "Use a receipt PDA per (escrow, claimant) to make claims idempotent and partial claims safe.",
+  "Follow an optimistic settlement: results post with a bond, a challenge window runs, and only an unchallenged result becomes claimable."
+ ],
+ "prereqs": [
+  "Foundations 1.2, 1.4 and 1.7.",
+  "Lesson 2.6 (Gifter escrow) for PDA-owned token vaults and `invoke_signed`.",
+  "Node.js 18+ with `npm i @noble/hashes @solana/web3.js` for the hands-on tree check."
+ ],
+ "know": "If you have used a Git commit hash to prove a file is unchanged: a Merkle root is a single hash that commits to a whole list. A winner proves their line is in the list by showing the handful of sibling hashes on the path to the root, not the whole list. Airdrop programs on Solana and Ethereum use exactly this.",
+ "concepts": [
+  {
+   "h": "One root instead of a payout list",
+   "body": [
+    "Writing every winner into an account costs rent and transaction space proportional to the number of winners. Prize Escrow stores a single 32-byte `payout_root`. Each leaf commits to (escrow, claimant, total amount). A claimant sends their `total_amount` and the sibling hashes, the program recomputes the root and pays only if it matches. A tree of a million winners needs proofs of about 20 hashes."
+   ]
+  },
+  {
+   "h": "Leaf design matters",
+   "body": [
+    "The leaf is `keccak256(0x00 || keccak256(escrow || claimant || total_le))`. Including the escrow address is a domain separator: a proof for one competition can never verify against another’s root. The `0x00` prefix and the double hash stop a second-preimage trick where an attacker presents an internal node (64 bytes of two child hashes) as if it were a leaf. Pairs are hashed smaller-first, so a proof is just the list of siblings and needs no left/right flags."
+   ]
+  },
+  {
+   "h": "Optimistic results with a challenge window",
+   "body": [
+    "A resolver posts the payout root, result hashes, the total and a SOL bond after the entries deadline. During the challenge window anyone can commit and then reveal an alternative result; an arbiter decides disputes. If the window closes unchallenged, `settle` returns the bond and sets the escrow to Claimable. This is how optimistic oracles and rollups work: trust the poster by default, and make lying expensive and contestable."
+   ]
+  },
+  {
+   "h": "Receipts",
+   "body": [
+    "`claim` creates or reuses a `ClaimReceipt` at `[CLAIM_SEED, escrow, claimant]` that records the claimant’s `total_amount` and `amount_claimed`. A second claim finds `remaining == 0` and fails with `AlreadyClaimed`; a partial claim leaves the rest claimable. The escrow’s `total_claimed` is capped by `total`, so even a faulty root cannot pay out more than was posted."
+   ]
+  }
+ ],
+ "walk_intro": "The program is in `chain/programs/prize_escrow/src/` (about 7,800 lines). The excerpts follow the claim path.",
+ "walk": [
+  {
+   "h": "Leaf and proof verification",
+   "path": "chain/programs/prize_escrow/src/merkle.rs",
+   "a": 54,
+   "b": 98,
+   "after": [
+    "`hashv` maps to the `sol_keccak256` syscall, which is far cheaper in compute units than hashing in BPF code."
+   ],
+   "code": "/// Compute the merkle leaf hash of a claim.\n///\n/// The leaf format is:\n/// `keccak256(LEAF_PREFIX || keccak256(escrow || claimant || u64le(total_amount)))`\npub fn compute_leaf_hash(escrow: &Pubkey, claimant: &Pubkey, total_amount: u64) -> [u8; 32] {\n    let inner_hash = hashv(&[\n        escrow.as_ref(),\n        claimant.as_ref(),\n        &total_amount.to_le_bytes(),\n    ])\n    .to_bytes();\n\n    // Outer hash: hash(LEAF_PREFIX || inner_hash)\n    hashv(&[LEAF_PREFIX, &inner_hash]).to_bytes()\n}\n\n/// Verify a merkle proof against a root.\n///\n/// The proof is an array of sibling hashes from leaf to root.\n/// For each level, if the current hash is less than the sibling,\n/// hash(current || sibling), otherwise hash(sibling || current).\n/// This sorted pair ordering ensures deterministic tree construction.\npub fn verify_proof(proof: &[[u8; 32]], root: &[u8; 32], leaf: &[u8; 32]) -> bool {\n    let mut computed_hash = *leaf;\n\n    for sibling in proof {\n        computed_hash = hash_pair(&computed_hash, sibling);\n    }\n\n    computed_hash == *root\n}\n\n/// Hash two nodes together in sorted order (smaller first).\n/// This ensures deterministic tree construction regardless of proof ordering.\npub fn hash_pair(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {\n    let mut data = [0u8; HASH_SIZE * 2];\n    if a < b {\n        data[0..HASH_SIZE].copy_from_slice(a);\n        data[HASH_SIZE..HASH_SIZE * 2].copy_from_slice(b);\n    } else {\n        data[0..HASH_SIZE].copy_from_slice(b);\n        data[HASH_SIZE..HASH_SIZE * 2].copy_from_slice(a);\n    }\n    keccak256(&data)\n}"
+  },
+  {
+   "h": "The receipt PDA",
+   "path": "chain/programs/prize_escrow/src/instructions/claim.rs",
+   "a": 54,
+   "b": 61,
+   "after": [
+    "`init_if_needed` lets a partial claimant come back. It is safe here because `bind_receipt` pins the receipt to the first `total_amount` and claimant."
+   ],
+   "code": "    #[account(\n        init_if_needed,\n        payer = payer,\n        space = ClaimReceipt::SPACE,\n        seeds = [CLAIM_SEED, escrow.key().as_ref(), claimant.key().as_ref()],\n        bump,\n    )]\n    pub receipt: Account<'info, ClaimReceipt>,"
+  },
+  {
+   "h": "Checks before the transfer",
+   "path": "chain/programs/prize_escrow/src/instructions/claim.rs",
+   "a": 112,
+   "b": 147,
+   "code": "    require_claimable(escrow, now)?;\n    prove_leaf(escrow, &claimant, total_amount, &proof)?;\n\n    let receipt = &mut ctx.accounts.receipt;\n    bind_receipt(receipt, claimant, total_amount, ctx.bumps.receipt)?;\n    require!(!receipt.is_held(), EscrowError::HeldForCompliance);\n    let cosigned = ctx.accounts.compliance.is_some();\n    if escrow.has_compliance() && !cosigned {\n        require!(receipt.requested_at > 0, EscrowError::NotCleared);\n        let clears_at = receipt\n            .requested_at\n            .checked_add(escrow.hold_window)\n            .ok_or(EscrowError::MathOverflow)?;\n        require!(now >= clears_at, EscrowError::HoldWindowOpen);\n    }\n\n    let remaining = receipt.remaining().ok_or(EscrowError::MathOverflow)?;\n    require!(remaining > 0, EscrowError::AlreadyClaimed);\n    let take = if amount == 0 {\n        remaining\n    } else {\n        require!(amount <= remaining, EscrowError::ExceedsAllocation);\n        amount\n    };\n    // The payout tree is the resolver's; the posted total still caps what all leaves can take.\n    let total_claimed = escrow\n        .total_claimed\n        .checked_add(take)\n        .filter(|claimed| *claimed <= escrow.total)\n        .ok_or(EscrowError::ExceedsAllocation)?;\n    receipt.amount_claimed = receipt\n        .amount_claimed\n        .checked_add(take)\n        .ok_or(EscrowError::MathOverflow)?;\n    let amount_claimed = receipt.amount_claimed;\n    ctx.accounts.config.take_flow(take, wall)?;"
+  },
+  {
+   "h": "Proving the leaf",
+   "path": "chain/programs/prize_escrow/src/instructions/claim.rs",
+   "a": 199,
+   "b": 212,
+   "after": [
+    "`MAX_PROOF_LEN` bounds the loop so a huge proof cannot exhaust the compute budget."
+   ],
+   "code": "pub(crate) fn prove_leaf(\n    escrow: &Account<Escrow>,\n    claimant: &Pubkey,\n    total_amount: u64,\n    proof: &[[u8; 32]],\n) -> Result<()> {\n    require!(total_amount > 0, EscrowError::NothingToClaim);\n    require!(\n        proof.len() <= usize::from(MAX_PROOF_LEN),\n        EscrowError::ProofTooDeep\n    );\n    let leaf = compute_leaf_hash(&escrow.key(), claimant, total_amount);\n    verify_proof_or_error(proof, &escrow.payout_root, &leaf)\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Off-chain builder must match byte for byte.",
+   "body": "Little-endian `u64`, the escrow address first, the `0x00` prefix and sorted pairs. A big-endian amount or an unprefixed leaf produces a root that no proof can satisfy, and the prize stays locked until the refund path."
+  },
+  {
+   "t": "Leaves without a domain separator are replayable.",
+   "body": "If the leaf were only (claimant, amount), a winner of one escrow could reuse the proof on any other escrow that happened to share a root structure. Always bind the leaf to the escrow or campaign.",
+   "security": true
+  },
+  {
+   "t": "Second-preimage on unprefixed trees.",
+   "body": "Without distinguishing leaves from internal nodes, an internal node can be presented as a leaf. The `0x00` prefix and the inner hash prevent it.",
+   "security": true
+  },
+  {
+   "t": "The root is only as honest as the resolver.",
+   "body": "The challenge window is the only defence against a wrong root. A challenge window shorter than watchers can react (the lab used 60-second test windows) makes the bond meaningless on a real deployment.",
+   "security": true
+  },
+  {
+   "t": "Claim deadlines.",
+   "body": "After `claim_deadline`, `require_claimable` fails and the remaining funds follow the refund path. Winners who never claim lose their share."
+  }
+ ],
+ "exercise": {
+  "h": "rebuild the lab’s payout root",
+  "intro": [
+   "The lab escrow `CC8eHLKxVKrsrZ2NT2tNxCeFGc5Z4Z64etnK6dKnXxVb` paid two winners. You will rebuild its root from the claim receipts and confirm the program would accept their proofs."
+  ],
+  "steps": [
+   "Open [the Prize Escrow console](/dapps/prize-escrow/) on Devnet. Click **List Escrow accounts** and find the lab escrow; copy `payoutRoot`, `total` and `totalClaimed`.",
+   "Click **List ClaimReceipt accounts** and note each receipt’s `claimant` and `totalAmount` (700000 and 300000).",
+   "In Node, compute each leaf: `const {keccak_256:k}=require('@noble/hashes/sha3'); const leaf=(e,c,t)=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(t));return k(Buffer.concat([Buffer.from([0]),k(Buffer.concat([new PublicKey(e).toBuffer(),new PublicKey(c).toBuffer(),b]))]))}`.",
+   "Hash the two leaves smaller-first with `k(Buffer.concat(Buffer.compare(a,b)<0?[a,b]:[b,a]))` and compare the hex with `payoutRoot` (the console prints it as a byte array).",
+   "Change one amount by 1 and recompute to see the root change completely."
+  ],
+  "expect": [
+   "Your root equals the escrow’s `payoutRoot`, so each winner’s proof was the single sibling leaf.",
+   "`totalClaimed` equals `total` (1,000,000) and both receipts show `amountClaimed` equal to `totalAmount`."
+  ],
+  "stretch": "Extend your script to four winners, produce each proof, and check that a proof of length 2 verifies with the `hash_pair` rule."
+ },
+ "check": [
+  {
+   "q": "Why does the leaf include the escrow address?",
+   "a": "It domain-separates proofs: a proof for one escrow can never verify against another escrow’s root, even for the same claimant and amount."
+  },
+  {
+   "q": "What stops a winner claiming twice?",
+   "a": "The `ClaimReceipt` PDA at `[CLAIM_SEED, escrow, claimant]` records `amount_claimed`. Once it equals `total_amount`, `remaining` is 0 and `claim` fails with `AlreadyClaimed`."
+  },
+  {
+   "q": "Why are pairs hashed in sorted order?",
+   "a": "So the tree is deterministic and a proof needs only the sibling hashes, with no left/right position flags; the verifier sorts each pair the same way the builder did."
+  },
+  {
+   "q": "A resolver posts a root that pays itself everything. What protects the sponsor?",
+   "a": "The challenge window: anyone can challenge with an alternative result before `settle`, putting the resolver’s bond at stake and sending the dispute to the arbiter. The total is also capped at the posted `total`."
+  },
+  {
+   "q": "Roughly how many hashes are in a proof for 1,000,000 winners?",
+   "a": "About 20, since a balanced binary tree has depth ⌈log₂ 1,000,000⌉ = 20."
+  }
+ ]
+}

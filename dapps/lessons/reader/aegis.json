@@ -1,0 +1,129 @@
+{
+ "learn": [
+  "Use commit–reveal so an agent must fix its trade claim before it is checked against an oracle.",
+  "Verify a Pyth `PriceUpdateV2` account by owner, feed id, age and deviation.",
+  "Return `Ok` from a failed verification so the refund, slash and reputation change persist.",
+  "Tell the difference between slashing a tracked number and moving lamports."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (SPL tokens).",
+  "Lesson 7.4 (SentinelAI) for why state written before an `Err` is lost.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on): Aegis escrow PDAs reference their own fields."
+ ],
+ "know": "Think of a trading desk that requires a trader to write the order ticket and seal it before the market data arrives, so the ticket cannot be rewritten to match the price afterwards. Aegis does this for an AI trading agent: the owner escrows tokens, the agent commits a hash of its claim, and later reveals the claim, which is checked against the hash, a Pyth price and the owner’s policy in one instruction.",
+ "concepts": [
+  {
+   "h": "Three layers in one instruction",
+   "body": [
+    "`verify_and_execute` takes the claim as bytes. Layer 1 re-hashes the Borsh bytes with SHA-256 and compares them with the committed hash. Layer 2 reads the Pyth price account the agent passes and requires the claimed price within 1% of the oracle. Layer 3 runs the owner’s policy (spending limits, whitelisted programs, slippage, drawdown). Only if all three pass does the escrow execute; otherwise the owner is refunded."
+   ]
+  },
+  {
+   "h": "Failure returns Ok",
+   "body": [
+    "A rejected claim is not a failed transaction. The handler refunds the escrow, writes a `VerificationRecord`, slashes on hash or price mismatch, lowers reputation and returns `Ok(())`, so all of that is committed. Had it returned an error, the runtime would revert every write and the agent would suffer nothing, which is the bug in SentinelAI’s circuit breaker."
+   ]
+  },
+  {
+   "h": "Reputation with an Elo-style K factor",
+   "body": [
+    "Scores start at 1000 within 0–2000; passes add and failures subtract (hash mismatch −65, data −40, policy −30, timeout −10), scaled by a K factor that shrinks as an agent accumulates verifications. Below 100 the agent is banned and `commit` refuses it."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/aegis/src/`.",
+ "walk": [
+  {
+   "h": "Commit locks the claim hash",
+   "path": "programs/aegis/src/instructions/commit.rs",
+   "a": 7,
+   "b": 51,
+   "code": "#[derive(Accounts)]\n#[instruction(intent_id: [u8; 16])]\npub struct Commit<'info> {\n    #[account(mut)]\n    pub agent: Signer<'info>,\n\n    #[account(\n        mut,\n        seeds = [SEED_ESCROW, escrow.intent_id.as_ref(), escrow.owner.as_ref()],\n        bump = escrow.bump,\n        constraint = escrow.agent == agent.key() @ AegisError::AgentMismatch,\n        constraint = escrow.status == EscrowStatus::Locked @ AegisError::InvalidEscrowStatus,\n    )]\n    pub escrow: Account<'info, EscrowAccount>,\n\n    #[account(\n        seeds = [SEED_REPUTATION, agent.key().as_ref()],\n        bump = agent_reputation.bump,\n        constraint = !agent_reputation.is_banned @ AegisError::AgentBanned,\n    )]\n    pub agent_reputation: Account<'info, ReputationAccount>,\n}\n\npub fn handle_commit(\n    ctx: Context<Commit>,\n    _intent_id: [u8; 16],\n    claim_hash: [u8; 32],\n) -> Result<()> {\n    let now = Clock::get()?.unix_timestamp;\n    require!(now < ctx.accounts.escrow.expiry, AegisError::EscrowExpired);\n    require!(claim_hash != [0u8; 32], AegisError::InvalidIntentId);\n\n    let escrow = &mut ctx.accounts.escrow;\n    escrow.commit_hash = claim_hash;\n    escrow.status = EscrowStatus::Committed;\n\n    emit!(AgentCommitted {\n        intent_id: escrow.intent_id,\n        agent: ctx.accounts.agent.key(),\n        claim_hash,\n        timestamp: now,\n    });\n\n    Ok(())\n}"
+  },
+  {
+   "h": "The three layers",
+   "path": "programs/aegis/src/instructions/verify_and_execute.rs",
+   "a": 99,
+   "b": 158,
+   "code": "pub fn handle_verify_and_execute<'info>(\n    ctx: Context<'_, '_, 'info, 'info, VerifyAndExecute<'info>>,\n    intent_id: [u8; 16],\n    claim_data: Vec<u8>,\n) -> Result<()> {\n    let claim = AgentClaim::try_from_slice(&claim_data)\n        .map_err(|_| error!(AegisError::InvalidAccountData))?;\n    let now = Clock::get()?.unix_timestamp;\n\n    // ─── LAYER 1: HASH ───\n    let computed_hash = canonical_claim_hash(&claim)?;\n    let hash_matched = computed_hash == ctx.accounts.escrow.commit_hash;\n\n    // ─── LAYER 2: DATA VERIFICATION ───\n    let mut oracle_matched = false;\n    let mut oracle_price: u64 = 0;\n    let mut deviation_bps: u16 = 0;\n    let mut failure_code: u8 = 0;\n\n    if hash_matched {\n        claim.validate(now)?;\n\n        let remaining = ctx.remaining_accounts;\n        let mut verifier_accounts = vec![ctx.accounts.pyth_price_update.to_account_info()];\n        verifier_accounts.extend_from_slice(remaining);\n\n        match run_data_verifier(&claim, &verifier_accounts, now)? {\n            VerificationResult::Passed {\n                oracle_price: op,\n                deviation_bps: db,\n            } => {\n                oracle_matched = true;\n                oracle_price = op;\n                deviation_bps = db;\n            }\n            VerificationResult::Failed { code, .. } => {\n                failure_code = code;\n            }\n        }\n    } else {\n        failure_code = 1;\n    }\n\n    // ─── LAYER 3: POLICY ───\n    let mut policy_passed = false;\n    if hash_matched && oracle_matched {\n        match run_all_policies(\n            &claim,\n            &ctx.accounts.escrow,\n            &ctx.accounts.reputation,\n            &mut ctx.accounts.policy_config,\n            ctx.remaining_accounts,\n            now,\n        )? {\n            PolicyResult::Allowed => policy_passed = true,\n            PolicyResult::Denied { .. } => failure_code = 3,\n        }\n    }\n\n    let approved = hash_matched && oracle_matched && policy_passed;"
+  },
+  {
+   "h": "Checking the Pyth account",
+   "path": "programs/aegis/src/verifiers/price_verifier.rs",
+   "a": 13,
+   "b": 49,
+   "code": "impl<'info> Verifier<'info> for PriceVerifier {\n    fn verify(\n        claim: &AgentClaim,\n        accounts: &[AccountInfo<'info>],\n        _now: i64,\n    ) -> Result<VerificationResult> {\n        let price_update_info = &accounts[0];\n\n        require!(\n            price_update_info.owner == &PYTH_RECEIVER_PROGRAM_ID,\n            AegisError::InvalidPriceFeed\n        );\n\n        let data = price_update_info.try_borrow_data()?;\n        let pyth_price = parse_pyth_price_update_v2(&data, &claim.price_feed)?;\n\n        let clock = Clock::get()?;\n        let age = clock.unix_timestamp.saturating_sub(pyth_price.publish_time);\n        if age > MAX_PRICE_AGE_SECS {\n            return Err(error!(AegisError::StalePriceFeed));\n        }\n\n        let normalized_oracle = normalize_pyth_price(pyth_price.price, pyth_price.exponent, 6)?;\n\n        let dev = deviation_bps(normalized_oracle, claim.claimed_price);\n        if dev > PRICE_TOLERANCE_BPS {\n            return Ok(VerificationResult::Failed {\n                code: 2,\n                reason: \"price deviation exceeds tolerance\",\n            });\n        }\n\n        Ok(VerificationResult::Passed {\n            oracle_price: normalized_oracle,\n            deviation_bps: dev,\n        })\n    }"
+  },
+  {
+   "h": "Refund, slash and return Ok",
+   "path": "programs/aegis/src/instructions/verify_and_execute.rs",
+   "a": 254,
+   "b": 299,
+   "after": [
+    "`slash_agent_stake` lowers `reputation.stake` by 10% but moves no lamports: the SOL stays in the protocol vault, so the agent can no longer withdraw it, but nobody is compensated until an admin `slash` transfers it."
+   ],
+   "code": "        ctx.accounts.escrow.status = EscrowStatus::Refunded;\n\n        // Slash on hash mismatch or oracle mismatch\n        if failure_code == 1 || failure_code == 2 {\n            slash_agent_stake(&mut ctx.accounts.reputation)?;\n        }\n\n        update_reputation_fail(&mut ctx.accounts.reputation, failure_code);\n\n        ctx.accounts.protocol.total_verifications += 1;\n\n        emit!(VerificationRejected {\n            intent_id,\n            agent: ctx.accounts.agent.key(),\n            failure_code,\n            hash_matched,\n            oracle_matched,\n            policy_passed,\n        });\n    }\n\n    Ok(())\n}\n\nfn mock_swap_amount(escrow_amount: u64, oracle_price: u64, _claimed_price: u64) -> Result<u64> {\n    // MVP: return escrow_amount scaled by oracle price ratio\n    // In production, Jupiter CPI determines actual output\n    // For same-denomination (USDC→USDC equivalent), just pass through\n    if oracle_price == 0 {\n        return Ok(escrow_amount);\n    }\n    Ok(escrow_amount)\n}\n\nfn slash_agent_stake<'info>(\n    reputation: &mut Account<'info, ReputationAccount>,\n) -> Result<()> {\n    // Agent's SOL stake was deposited into protocol_vault at registration.\n    // Slashing just reduces the tracked stake amount (SOL stays in vault).\n    let slash_amount = reputation.stake / 10; // 10% slash\n    if slash_amount == 0 {\n        return Ok(());\n    }\n    reputation.stake = reputation.stake.saturating_sub(slash_amount);\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "The agent chooses the price feed.",
+   "body": "`claim.price_feed` comes from the agent’s claim and the verifier only checks that the Pyth account carries that feed id. Nothing ties the feed to the escrowed mint, so an agent could cite a feed that matches its claimed price. Bind the feed id to the mint in the escrow or policy.",
+   "security": true
+  },
+  {
+   "t": "Confidence is ignored.",
+   "body": "Pyth prices come with a confidence interval; a 1% tolerance means little when the interval is wider. Reject updates whose `conf` is large relative to the price.",
+   "security": true
+  },
+  {
+   "t": "A stale price reverts instead of slashing.",
+   "body": "An update older than 300 seconds returns `StalePriceFeed` as an error, so the whole transaction reverts and the agent can simply retry with a fresher one. That is right for honest agents but means stale submissions carry no penalty."
+  },
+  {
+   "t": "Hash a canonical encoding.",
+   "body": "The hash is over the Borsh bytes of `AgentClaim`. Off-chain code must produce byte-identical Borsh (field order, integer widths, string length prefixes) or honest claims fail layer 1 and get slashed.",
+   "security": true
+  },
+  {
+   "t": "The swap is a mock.",
+   "body": "`mock_swap_amount` returns the escrow amount unchanged; there is no Jupiter CPI in this deployment."
+  }
+ ],
+ "exercise": {
+  "h": "commit, reveal a different claim and get slashed",
+  "intro": [
+   "Use the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) with slug `aegis` and program `A5ffsYfm2V2DTfCNpyaP1Lvtd5hS8wYaa7tQkJAXFXf3`. You act as both owner and agent with two file wallets."
+  ],
+  "steps": [
+   "Fetch the `Protocol` account (`program.account.protocol.all()`) and read `minStake`. Register the agent wallet with `registerAgent(minStake)` if you can fund it; otherwise read an existing **ReputationAccount** from the lab and skip to step 5.",
+   "As the owner, create a devnet SPL mint, mint tokens and call `lockEscrow` naming your agent, a random 16-byte `intentId` and an amount.",
+   "As the agent, build an `AgentClaim` object (fields in the IDL), encode it with `program.coder.types.encode('agentClaim', claim)`, hash it with SHA-256 and call `commit(intentId, hash)`.",
+   "Change one field of the claim, encode it again and call `verifyAndExecute(intentId, bytes)` with any account as `pythPriceUpdate`.",
+   "Fetch the escrow, the verification record and the agent’s reputation."
+  ],
+  "expect": [
+   "The transaction succeeds although the claim was rejected; its logs include a `VerificationRejected` event with `hash_matched` false.",
+   "The escrow is `refunded`, the tokens are back with the owner, the reputation score dropped and the tracked `stake` fell by 10% while the protocol vault’s lamports did not change."
+  ],
+  "stretch": "Explain what an agent gains by never calling `verify_and_execute` after committing, and what `refund` after expiry costs it."
+ },
+ "check": [
+  {
+   "q": "What does committing a hash first prevent?",
+   "a": "Writing the claim after seeing the oracle price at verification time. The revealed claim must hash to the value committed earlier, so the agent cannot adjust it."
+  },
+  {
+   "q": "Why does a rejected verification return `Ok(())`?",
+   "a": "So the refund, verification record, slash and reputation penalty are committed. An error would revert all of them."
+  },
+  {
+   "q": "Which checks does `PriceVerifier` perform on the Pyth account?",
+   "a": "That it is owned by the Pyth receiver program, contains the claimed feed id, is no older than 300 seconds and that the claimed price is within 100 bps of it."
+  },
+  {
+   "q": "After `slash_agent_stake`, where are the slashed lamports?",
+   "a": "Still in the protocol vault. Only the `stake` field changed; lamports move only through the admin `slash` instruction."
+  }
+ ]
+}

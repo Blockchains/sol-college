@@ -1,0 +1,133 @@
+{
+ "learn": [
+  "Use a singleton PDA (`[\"oracle\"]`) as a program-wide config account and understand who owns it after deployment.",
+  "Number child accounts from a counter and resolve them later by id, with the id checked twice: in the seeds and in the handler.",
+  "Enforce time with `Clock::unix_timestamp` so a prediction cannot be graded before its deadline, and only once.",
+  "Explain why a track record graded by its own author is not evidence, and how to transfer authority safely."
+ ],
+ "prereqs": [
+  "Foundations 1.6 (application state) and 1.7 (protecting state transitions).",
+  "Lesson 5.4 or 7.13 helps but is not required.",
+  "A Devnet wallet with a little SOL for fees; this lesson does not create accounts."
+ ],
+ "know": "If you have kept a public forecasting log: you write the forecast and a resolve date, and later mark it right or wrong. Sibyl does that on chain. The chain guarantees the forecast existed before the deadline and was graded once; it cannot guarantee the grade is honest.",
+ "concepts": [
+  {
+   "h": "A singleton config account",
+   "body": [
+    "`initialize` creates the oracle at seeds `[\"oracle\"]` with no variable part, so there can be only one per program deployment. Whoever calls it first becomes `authority`. On the hosted devnet program that was the Sol.College lab wallet, so you can read every account but cannot create or resolve predictions. That is the same position any user of a deployed oracle is in."
+   ]
+  },
+  {
+   "h": "Counters, ids and seeds",
+   "body": [
+    "Each prediction lives at `[\"prediction\", id as 8 little-endian bytes]`. `create_prediction` derives the address from `prediction_count + 1`, then increments the counter and stores the same number in `prediction.id`. `resolve_prediction` takes `id` as an argument, uses it in the seeds and also checks `prediction.id == id` in the handler, a belt-and-braces check that the account is the one the caller named."
+   ]
+  },
+  {
+   "h": "Time locks with the cluster clock",
+   "body": [
+    "A prediction’s deadline is `created_at + deadline_hours × 3600`. Resolution requires `now >= deadline` and `!resolved`. `unix_timestamp` comes from the Clock sysvar, which validators derive from vote timestamps; it can be off by seconds to a few minutes, which is fine for hour-scale deadlines.",
+    "The track record is `correct_predictions / prediction_count`, but the same authority writes predictions and grades. Credible oracles separate the forecaster from the resolver, or resolve against data another program can check."
+   ]
+  }
+ ],
+ "walk_intro": "One file: `programs/sibyl-oracle/src/lib.rs` (Anchor 0.30).",
+ "walk": [
+  {
+   "h": "Creating a prediction at the next id",
+   "path": "programs/sibyl-oracle/src/lib.rs",
+   "a": 125,
+   "b": 148,
+   "after": [
+    "`checked_add(1).unwrap_or(1)` silently falls back to id 1 on overflow, which would collide with the first prediction. At `u64` scale it will never happen, but the pattern is worth avoiding: return an error instead."
+   ],
+   "code": "#[derive(Accounts)]\npub struct CreatePrediction<'info> {\n    #[account(\n        mut,\n        seeds = [b\"oracle\"],\n        bump,\n        has_one = authority\n    )]\n    pub oracle: Account<'info, Oracle>,\n\n    #[account(\n        init,\n        payer = authority,\n        space = 8 + Prediction::INIT_SPACE,\n        seeds = [b\"prediction\", oracle.prediction_count.checked_add(1).unwrap_or(1).to_le_bytes().as_ref()],\n        bump\n    )]\n    pub prediction: Account<'info, Prediction>,\n\n    #[account(mut)]\n    pub authority: Signer<'info>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Validating inputs and writing the record",
+   "path": "programs/sibyl-oracle/src/lib.rs",
+   "a": 19,
+   "b": 50,
+   "after": [
+    "`statement` has `#[max_len(280)]` but no `require!` on its length, so a longer statement fails at serialisation rather than with a named error."
+   ],
+   "code": "    pub fn create_prediction(\n        ctx: Context<CreatePrediction>,\n        statement: String,\n        confidence: u8,\n        deadline_hours: u8,\n    ) -> Result<()> {\n        require!(confidence <= 100, SibylError::InvalidConfidence);\n        require!(deadline_hours > 0, SibylError::InvalidDeadline);\n\n        let oracle = &mut ctx.accounts.oracle;\n        let prediction = &mut ctx.accounts.prediction;\n        let clock = Clock::get()?;\n\n        oracle.prediction_count += 1;\n\n        prediction.id = oracle.prediction_count;\n        prediction.statement = statement.clone();\n        prediction.confidence = confidence;\n        prediction.deadline = clock.unix_timestamp + (deadline_hours as i64 * 3600);\n        prediction.resolved = false;\n        prediction.outcome = false;\n        prediction.created_at = clock.unix_timestamp;\n\n        emit!(PredictionCreated {\n            id: prediction.id,\n            statement,\n            confidence,\n            deadline: prediction.deadline,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Resolution: once, after the deadline, by the authority",
+   "path": "programs/sibyl-oracle/src/lib.rs",
+   "a": 53,
+   "b": 80,
+   "code": "    pub fn resolve_prediction(\n        ctx: Context<ResolvePrediction>,\n        id: u64,\n        was_correct: bool,\n    ) -> Result<()> {\n        let oracle = &mut ctx.accounts.oracle;\n        let prediction = &mut ctx.accounts.prediction;\n        let clock = Clock::get()?;\n\n        require!(prediction.id == id, SibylError::InvalidPredictionId);\n        require!(!prediction.resolved, SibylError::AlreadyResolved);\n        require!(clock.unix_timestamp >= prediction.deadline, SibylError::DeadlineNotReached);\n\n        prediction.resolved = true;\n        prediction.outcome = was_correct;\n\n        if was_correct {\n            oracle.correct_predictions += 1;\n        }\n\n        emit!(PredictionResolved {\n            id,\n            outcome: was_correct,\n            accuracy: get_accuracy(oracle),\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "One-step authority transfer",
+   "path": "programs/sibyl-oracle/src/lib.rs",
+   "a": 83,
+   "b": 87,
+   "after": [
+    "The new key does not sign. A typo hands the oracle to a key nobody controls, permanently. A two-step pattern stores `pending_authority` and lets that key call `accept_authority`."
+   ],
+   "code": "    pub fn transfer_authority(ctx: Context<TransferAuthority>, new_authority: Pubkey) -> Result<()> {\n        let oracle = &mut ctx.accounts.oracle;\n        oracle.authority = new_authority;\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Self-graded accuracy.",
+   "body": "The authority both forecasts and decides `was_correct`. The accuracy figure is a claim by the authority, not a measurement. Treat it like an unaudited track record.",
+   "security": true
+  },
+  {
+   "t": "Front-run initialisation.",
+   "body": "On a fresh deployment, anyone who calls `initialize` before the intended operator owns the oracle forever, because the singleton address can never be created again. Deploy and initialise in one script, or hard-code the expected authority and check it in `initialize`.",
+   "security": true
+  },
+  {
+   "t": "Irreversible authority typos.",
+   "body": "`transfer_authority` accepts any `Pubkey` without a signature from it.",
+   "security": true
+  },
+  {
+   "t": "Integer accuracy.",
+   "body": "`get_accuracy` uses integer division, so 2 correct out of 3 reports 66, not 67. Store raw counts and let clients format percentages."
+  },
+  {
+   "t": "Grading is binary and unexplained.",
+   "body": "There is no field for the evidence or source used to resolve. Adding a resolution URI or hash makes disputes possible."
+  }
+ ],
+ "exercise": {
+  "h": "audit the oracle you do not control",
+  "steps": [
+   "Open [the Sibyl console](/dapps/sibyl-oracle/), choose Devnet and connect.",
+   "Click **List Oracle accounts**. Note `authority`, `predictionCount` and `correctPredictions`, and compute the accuracy the program would report.",
+   "Click **List Prediction accounts**. For each, compare `createdAt` and `deadline` and work out the `deadline_hours` used (difference ÷ 3600).",
+   "Run `initialize` from your wallet. It fails because the oracle address already holds an account (the System Program’s `create_account` refuses an address in use).",
+   "Open `transfer_authority`, enter your own address as `new_authority`, and send. Read the error in the activity log."
+  ],
+  "expect": [
+   "`transfer_authority` fails with Anchor’s `ConstraintHasOne` (error 2001) because your wallet is not the stored authority.",
+   "Every resolved prediction has `resolved: true`, and its deadline is earlier than the time it was resolved (check the resolving transaction’s block time on the explorer)."
+  ],
+  "stretch": "Sketch a `resolve_prediction` that requires a second, independent `resolver` signer stored in the oracle, and list the account constraint you would add."
+ },
+ "check": [
+  {
+   "q": "Why can there be only one oracle per Sibyl deployment?",
+   "a": "Its seeds are the constant `[\"oracle\"]`, so it has exactly one possible address. `init` can create it once; any later `initialize` fails because the account exists."
+  },
+  {
+   "q": "`resolve_prediction` derives the PDA from `id` and also checks `prediction.id == id`. What does each check guarantee?",
+   "a": "The seeds guarantee the account is the program’s prediction PDA for that number. The field check guarantees the stored record agrees, guarding against any mismatch between the account and the id the caller claimed."
+  },
+  {
+   "q": "A prediction was created with `deadline_hours = 1`. Can it be resolved 30 minutes later? Twice?",
+   "a": "No to both. Resolution requires `Clock::unix_timestamp >= deadline` and `!resolved`; the second call fails with `AlreadyResolved`."
+  },
+  {
+   "q": "What would make Sibyl’s accuracy figure trustworthy?",
+   "a": "Separating the grader from the forecaster: an independent resolver key, a committee, or resolution against an on-chain price feed or other data another program can read and check."
+  }
+ ]
+}

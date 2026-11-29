@@ -1,0 +1,124 @@
+{
+ "learn": [
+  "Address payments by name: derive registry and vault PDAs from a human-readable string.",
+  "Validate a variable list of recipients passed in `remaining_accounts` by re-deriving each PDA.",
+  "Apply one daily spending cap to transfers, batches and subscriptions through a shared helper.",
+  "Run subscriptions with a permissionless crank."
+ ],
+ "prereqs": [
+  "Foundations 1.4 (PDAs) and 1.6 (SPL tokens).",
+  "Lesson 6.4 (LobsterPay) for another policy-limited agent wallet.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on): most SolClaw accounts are derived from the registry’s own `name` field."
+ ],
+ "know": "This is the payments version of a username system such as an e-mail address or a payment handle: you pay `@alice` without knowing her account number, because the directory maps the name to it. Here the directory is the PDA derivation itself, so there is no lookup table to keep in sync.",
+ "concepts": [
+  {
+   "h": "Names as seeds",
+   "body": [
+    "`register_agent` creates `[\"agent\", name]` holding the authority and stats, and a token vault `[\"vault\", name]` for the lab USDC mint whose authority is the vault itself. Because each name maps to exactly one PDA, names are unique and first come, first served. Seeds are limited to 32 bytes, hence the 1–32 byte name rule."
+   ]
+  },
+  {
+   "h": "Variable recipients",
+   "body": [
+    "An Anchor `Accounts` struct has a fixed shape, so `batch_payment` and `split_payment` take recipients in `remaining_accounts`, two per payment. Anchor does no checks on those, so the handler re-derives `[\"agent\", name]` and `[\"vault\", name]` for every entry and rejects any mismatch before transferring."
+   ]
+  },
+  {
+   "h": "One cap, every path",
+   "body": [
+    "`check_and_update_spending_cap` resets on a new UTC day number, adds the amount and fails above `daily_limit` (0 means unlimited). It is called from transfers, batches, splits, allowance spends and subscriptions, so no route bypasses it. Subscriptions are executed by any `cranker` once `next_due` has passed: the sender pre-authorised the amount and interval, so who submits the transaction does not matter."
+   ]
+  }
+ ],
+ "walk_intro": "Everything is in `programs/solclaw/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Accounts derived from names",
+   "path": "programs/solclaw/src/lib.rs",
+   "a": 1231,
+   "b": 1266,
+   "code": "pub struct TransferByName<'info> {\n    #[account(\n        mut,\n        seeds = [b\"agent\", sender_registry.name.as_bytes()],\n        bump = sender_registry.bump,\n    )]\n    pub sender_registry: Account<'info, AgentRegistry>,\n\n    #[account(\n        mut,\n        seeds = [b\"vault\", sender_registry.name.as_bytes()],\n        bump = sender_registry.vault_bump,\n    )]\n    pub sender_vault: Account<'info, TokenAccount>,\n\n    #[account(\n        mut,\n        seeds = [b\"agent\", receiver_registry.name.as_bytes()],\n        bump = receiver_registry.bump,\n    )]\n    pub receiver_registry: Account<'info, AgentRegistry>,\n\n    #[account(\n        mut,\n        seeds = [b\"vault\", receiver_registry.name.as_bytes()],\n        bump = receiver_registry.vault_bump,\n    )]\n    pub receiver_vault: Account<'info, TokenAccount>,\n\n    #[account(\n        constraint = sender_registry.authority == authority.key() @ SolclawError::Unauthorized\n    )]\n    pub authority: Signer<'info>,\n\n    pub token_program: Program<'info, Token>,\n}"
+  },
+  {
+   "h": "Checking each remaining account",
+   "path": "programs/solclaw/src/lib.rs",
+   "a": 191,
+   "b": 262,
+   "code": "    pub fn batch_payment<'info>(\n        ctx: Context<'_, '_, '_, 'info, BatchPayment<'info>>,\n        payments: Vec<BatchPaymentEntry>,\n    ) -> Result<()> {\n        require!(payments.len() >= 1 && payments.len() <= 10, SolclawError::InvalidBatchSize);\n\n        let sender_registry = &mut ctx.accounts.sender_registry;\n\n        // Verify sender authority\n        require!(\n            ctx.accounts.authority.key() == sender_registry.authority,\n            SolclawError::Unauthorized\n        );\n\n        // v3: Validate memo lengths\n        for payment in payments.iter() {\n            if let Some(ref m) = payment.memo {\n                require!(m.len() <= 128, SolclawError::MemoTooLong);\n            }\n        }\n\n        let remaining = &ctx.remaining_accounts;\n        require!(\n            remaining.len() == payments.len() * 2,\n            SolclawError::InvalidRemainingAccounts\n        );\n\n        // v3: Calculate total and check spending cap\n        let total: u64 = payments.iter().map(|p| p.amount).sum();\n        let clock = Clock::get()?;\n        check_and_update_spending_cap(sender_registry, total, &clock)?;\n\n        // Create signer seeds for the sender vault PDA\n        let name_bytes = sender_registry.name.as_bytes();\n        let vault_bump = sender_registry.vault_bump;\n        let seeds = &[\n            b\"vault\".as_ref(),\n            name_bytes,\n            &[vault_bump],\n        ];\n        let signer_seeds = &[&seeds[..]];\n\n        let mut total_sent: u64 = 0;\n        let mut recipients: Vec<String> = Vec::new();\n        let mut amounts: Vec<u64> = Vec::new();\n        let mut memos: Vec<String> = Vec::new();\n\n        for (i, payment) in payments.iter().enumerate() {\n            require!(payment.amount > 0, SolclawError::InvalidAmount);\n\n            let recipient_registry_info = &remaining[i * 2];\n            let recipient_vault_info = &remaining[i * 2 + 1];\n\n            // Validate recipient registry PDA\n            let (expected_registry_pda, _) = Pubkey::find_program_address(\n                &[b\"agent\", payment.recipient_name.as_bytes()],\n                ctx.program_id,\n            );\n            require!(\n                recipient_registry_info.key() == expected_registry_pda,\n                SolclawError::NameMismatch\n            );\n\n            // Validate recipient vault PDA\n            let (expected_vault_pda, _) = Pubkey::find_program_address(\n                &[b\"vault\", payment.recipient_name.as_bytes()],\n                ctx.program_id,\n            );\n            require!(\n                recipient_vault_info.key() == expected_vault_pda,\n                SolclawError::VaultMismatch\n            );"
+  },
+  {
+   "h": "The shared cap",
+   "path": "programs/solclaw/src/lib.rs",
+   "a": 1131,
+   "b": 1163,
+   "code": "fn check_and_update_spending_cap(\n    registry: &mut Account<AgentRegistry>,\n    amount: u64,\n    clock: &Clock,\n) -> Result<()> {\n    // If no limit set, allow everything\n    if registry.daily_limit == 0 {\n        return Ok(());\n    }\n\n    let today = clock.unix_timestamp / 86400;\n\n    // Reset daily_spent if it's a new day\n    if today != registry.last_spend_day {\n        registry.daily_spent = 0;\n        registry.last_spend_day = today;\n    }\n\n    // Check if this spend would exceed the limit\n    let new_total = registry.daily_spent\n        .checked_add(amount)\n        .ok_or(SolclawError::Overflow)?;\n\n    require!(\n        new_total <= registry.daily_limit,\n        SolclawError::SpendingCapExceeded\n    );\n\n    // Update spent amount\n    registry.daily_spent = new_total;\n\n    Ok(())\n}"
+  },
+  {
+   "h": "A crank anyone can turn",
+   "path": "programs/solclaw/src/lib.rs",
+   "a": 498,
+   "b": 537,
+   "code": "    pub fn execute_subscription(ctx: Context<ExecuteSubscription>) -> Result<()> {\n        let subscription = &mut ctx.accounts.subscription;\n\n        require!(subscription.is_active, SolclawError::SubscriptionNotActive);\n\n        let now = Clock::get()?.unix_timestamp;\n        require!(now >= subscription.next_due, SolclawError::SubscriptionNotDue);\n\n        let sender_registry = &mut ctx.accounts.sender_registry;\n\n        // v3: Check spending cap\n        let clock = Clock::get()?;\n        check_and_update_spending_cap(sender_registry, subscription.amount, &clock)?;\n\n        // Create signer seeds for the sender vault\n        let name_bytes = sender_registry.name.as_bytes();\n        let seeds = &[\n            b\"vault\".as_ref(),\n            name_bytes,\n            &[sender_registry.vault_bump],\n        ];\n        let signer_seeds = &[&seeds[..]];\n\n        // Execute the transfer\n        token::transfer(\n            CpiContext::new_with_signer(\n                ctx.accounts.token_program.to_account_info(),\n                Transfer {\n                    from: ctx.accounts.sender_vault.to_account_info(),\n                    to: ctx.accounts.receiver_vault.to_account_info(),\n                    authority: ctx.accounts.sender_vault.to_account_info(),\n                },\n                signer_seeds,\n            ),\n            subscription.amount,\n        )?;\n\n        // Update subscription state\n        subscription.last_executed = now;\n        subscription.next_due = now + subscription.interval_seconds;"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Look-alike names.",
+   "body": "Names are raw bytes, so `alice`, `Alice` and a name with a Cyrillic “а” are different PDAs. Anyone can register a look-alike and receive payments meant for someone else. Normalise names (lowercase, restricted character set) before deriving.",
+   "security": true
+  },
+  {
+   "t": "Never trust `remaining_accounts` unchecked.",
+   "body": "Without the re-derivation in `batch_payment` a caller could pass any token account as a recipient vault. Every new instruction that reads remaining accounts needs the same checks.",
+   "security": true
+  },
+  {
+   "t": "`find_program_address` in a loop costs compute.",
+   "body": "Each call may try several bumps; ten payments need twenty derivations. Pass bumps in, or store them, if batches get larger."
+  },
+  {
+   "t": "A string comparison for the mint.",
+   "body": "`usdc_mint.key().to_string() == USDC_MINT` base58-encodes a key at run time. `address = pubkey!(\"…\")` does the same check more cheaply."
+  },
+  {
+   "t": "Unchecked sums depend on build settings.",
+   "body": "`payments.iter().map(|p| p.amount).sum()` is safe here only because the workspace sets `overflow-checks = true`; use `checked_add` so the code does not rely on it.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "register a name and hit the cap",
+  "steps": [
+   "Open [the SolClaw console](/dapps/solclaw/) on Devnet and run `register_agent` with a name of your own; `usdc_mint` is pre-filled as the lab mint. List **AgentRegistry** accounts and find your name with `dailyLimit` 0.",
+   "Run `register_agent` again with the same name.",
+   "Using the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) (slug `solclaw`, program `FQWYC5m12qBVjzoLfJqUzC9HVzhuZcWwTbkac1rGiXgZ`) from a wallet that registered a name, call `setDailyLimit(new BN(1000000))` with the registry PDA.",
+   "Call `transferByName(new BN(2000000), null)` to the registered name `alice`, passing both registries and both vaults.",
+   "Call `transferByName(new BN(1), null)`."
+  ],
+  "expect": [
+   "Registering a taken name fails because the PDA already exists.",
+   "The 2 USDC transfer fails with `SpendingCapExceeded` before any token moves.",
+   "The 1-unit transfer passes the cap but fails in the token program with insufficient funds, because your vault holds no lab USDC."
+  ],
+  "stretch": "Build a `batchPayment` call where the second recipient’s vault is swapped for the first’s and predict the error."
+ },
+ "check": [
+  {
+   "q": "Why are SolClaw names unique without a registry list?",
+   "a": "Each name is the seed of a PDA `[\"agent\", name]`; a second registration would try to create an account that already exists and fail."
+  },
+  {
+   "q": "Why must `batch_payment` re-derive recipient PDAs?",
+   "a": "Recipients arrive in `remaining_accounts`, which Anchor does not validate; without the checks a caller could direct transfers to any token account."
+  },
+  {
+   "q": "What does `daily_limit = 0` mean?",
+   "a": "No limit: `check_and_update_spending_cap` returns immediately."
+  },
+  {
+   "q": "Why is it safe to let anyone execute a due subscription?",
+   "a": "The amount, receiver and interval were fixed when the sender created it, the cap still applies, and `next_due` prevents executing it early or twice per period."
+  }
+ ]
+}

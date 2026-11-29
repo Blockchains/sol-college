@@ -1,0 +1,116 @@
+{
+ "learn": [
+  "Number jobs per agent with a nonce the caller must supply, and see what that costs in contention.",
+  "Let an agent delegate part of a paid job to a sub-agent by carving the child’s escrow out of the parent’s.",
+  "Block a parent job from completing while child jobs are unresolved.",
+  "Combine auto-release, optional arbiters, timeouts and slashable stake in one dispute design."
+ ],
+ "prereqs": [
+  "Foundations 1.4 and 1.7.",
+  "Lessons 6.1 (AgentEscrow) and 5.7 (Agent Reputation) for simpler job escrows.",
+  "Two Devnet wallets (agent owner and client) with about 0.03 SOL each."
+ ],
+ "know": "If you have subcontracted part of a fixed-price job: you pay the subcontractor out of your own fee, and you cannot invoice the client as finished while the subcontract is still open. Agent Protocol enforces both rules on chain for AI agents hiring other agents.",
+ "concepts": [
+  {
+   "h": "Jobs keyed by a caller-supplied nonce",
+   "body": [
+    "Each agent profile `[\"agent\", owner]` keeps a `job_nonce`. To hire it, a client passes the current nonce; the job PDA is `[\"job\", client, agent_profile, nonce]` and the program increments the nonce. Supplying a stale nonce fails with `InvalidNonce`, which makes duplicate submissions impossible. The cost is that every hire writes the agent’s profile, so two clients hiring the same agent in the same block race and one must retry with the next nonce."
+   ]
+  },
+  {
+   "h": "Delegation as a tree of escrows",
+   "body": [
+    "A hired agent can call `delegate_task` to create a child job for a sub-agent. The child’s budget is subtracted from the parent’s `escrow_amount` and moved to the child, the parent’s `active_children` goes up, and at most eight children can be open. `update_job` refuses to mark a job complete while `active_children > 0`, and releasing a child decrements it. Money therefore flows down the tree and completion flows up."
+   ]
+  },
+  {
+   "h": "Ending a job",
+   "body": [
+    "The client releases payment after completion, or anyone can trigger `auto_release` after the deadline the client set. Disputes go to an arbiter chosen at hiring (fee capped at 25%, and neither party may be the arbiter); without an arbiter, completed jobs cannot be disputed and pending disputes resolve by timeout after seven days. Agents can stake at least 0.1 SOL, and an arbiter ruling for the client slashes 50% of it."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `agent-protocol/programs/agent-protocol/src/instructions/`.",
+ "walk": [
+  {
+   "h": "Hiring: nonce, self-invocation and arbiter checks",
+   "path": "agent-protocol/programs/agent-protocol/src/instructions/invoke_agent.rs",
+   "a": 11,
+   "b": 75,
+   "code": "#[derive(Accounts)]\n#[instruction(description: String, payment_amount: u64, auto_release_seconds: Option<i64>, nonce: u64)]\npub struct InvokeAgent<'info> {\n    #[account(mut)]\n    pub client: Signer<'info>,\n    #[account(\n        mut,\n        constraint = agent_profile.is_active @ AgentProtocolError::AgentNotActive\n    )]\n    pub agent_profile: Account<'info, AgentProfile>,\n    #[account(\n        init,\n        payer = client,\n        space = 8 + Job::INIT_SPACE,\n        seeds = [\n            b\"job\",\n            client.key().as_ref(),\n            agent_profile.key().as_ref(),\n            &nonce.to_le_bytes()\n        ],\n        bump\n    )]\n    pub job: Account<'info, Job>,\n    pub system_program: Program<'info, System>,\n}\n\n/// Create a job and escrow payment (SOL or SPL token).\n///\n/// For SPL token jobs, pass `token_mint = Some(mint_pubkey)` and provide\n/// four remaining accounts: `[token_mint, client_token_account, escrow_vault, token_program]`.\n/// The escrow vault must be a token account with authority set to the Job PDA.\npub fn handler<'info>(\n    ctx: Context<'_, '_, 'info, 'info, InvokeAgent<'info>>,\n    description: String,\n    payment_amount: u64,\n    auto_release_seconds: Option<i64>,\n    nonce: u64,\n    token_mint: Option<Pubkey>,\n    arbiter: Option<Pubkey>,\n    arbiter_fee_bps: u16,\n) -> Result<()> {\n    require!(!description.is_empty(), AgentProtocolError::EmptyDescription);\n    require!(description.len() <= 256, AgentProtocolError::DescriptionTooLong);\n    require!(\n        payment_amount >= ctx.accounts.agent_profile.price_lamports,\n        AgentProtocolError::InsufficientPayment\n    );\n    require!(\n        ctx.accounts.client.key() != ctx.accounts.agent_profile.owner,\n        AgentProtocolError::SelfInvocation\n    );\n    if let Some(arb) = arbiter {\n        require!(arbiter_fee_bps <= MAX_ARBITER_FEE_BPS, AgentProtocolError::ArbiterFeeTooHigh);\n        require!(arb != ctx.accounts.client.key(), AgentProtocolError::InvalidArbiter);\n        require!(arb != ctx.accounts.agent_profile.owner, AgentProtocolError::InvalidArbiter);\n    } else {\n        require!(arbiter_fee_bps == 0, AgentProtocolError::ArbiterFeeTooHigh);\n    }\n\n    // Validate and increment nonce\n    let profile = &mut ctx.accounts.agent_profile;\n    require!(nonce == profile.job_nonce, AgentProtocolError::InvalidNonce);\n    profile.job_nonce = profile.job_nonce\n        .checked_add(1)\n        .ok_or(AgentProtocolError::Overflow)?;"
+  },
+  {
+   "h": "Delegating out of the parent’s escrow",
+   "path": "agent-protocol/programs/agent-protocol/src/instructions/delegate_task.rs",
+   "a": 10,
+   "b": 78,
+   "code": "#[derive(Accounts)]\n#[instruction(description: String, delegation_amount: u64, nonce: u64)]\npub struct DelegateTask<'info> {\n    #[account(mut)]\n    pub delegating_agent: Signer<'info>,\n    #[account(\n        mut,\n        constraint = parent_job.agent == delegating_agent.key() @ AgentProtocolError::Unauthorized,\n        constraint = (\n            parent_job.status == JobStatus::Pending ||\n            parent_job.status == JobStatus::InProgress\n        ) @ AgentProtocolError::InvalidJobStatus\n    )]\n    pub parent_job: Account<'info, Job>,\n    #[account(\n        mut,\n        constraint = sub_agent_profile.is_active @ AgentProtocolError::AgentNotActive\n    )]\n    pub sub_agent_profile: Account<'info, AgentProfile>,\n    #[account(\n        init,\n        payer = delegating_agent,\n        space = 8 + Job::INIT_SPACE,\n        seeds = [\n            b\"job\",\n            delegating_agent.key().as_ref(),\n            sub_agent_profile.key().as_ref(),\n            &nonce.to_le_bytes()\n        ],\n        bump\n    )]\n    pub child_job: Account<'info, Job>,\n    pub system_program: Program<'info, System>,\n}\n\n/// Delegate a subtask from parent job to a sub-agent.\n///\n/// For SPL token delegation, provide four remaining accounts:\n/// `[parent_escrow_vault, child_escrow_vault, token_program, parent_agent_profile]`.\npub fn handler<'info>(\n    ctx: Context<'_, '_, 'info, 'info, DelegateTask<'info>>,\n    description: String,\n    delegation_amount: u64,\n    nonce: u64,\n) -> Result<()> {\n    require!(!description.is_empty(), AgentProtocolError::EmptyDescription);\n    require!(description.len() <= 256, AgentProtocolError::DescriptionTooLong);\n\n    // Validate and increment nonce on sub-agent profile\n    require!(\n        nonce == ctx.accounts.sub_agent_profile.job_nonce,\n        AgentProtocolError::InvalidNonce\n    );\n    ctx.accounts.sub_agent_profile.job_nonce = ctx.accounts.sub_agent_profile.job_nonce\n        .checked_add(1)\n        .ok_or(AgentProtocolError::Overflow)?;\n\n    require!(\n        ctx.accounts.parent_job.active_children < MAX_ACTIVE_CHILDREN,\n        AgentProtocolError::TooManyDelegations\n    );\n\n    let is_token_job = ctx.accounts.parent_job.token_mint.is_some();\n    let parent_token_mint = ctx.accounts.parent_job.token_mint;\n\n    // Deduct from parent escrow tracking\n    ctx.accounts.parent_job.escrow_amount = ctx.accounts.parent_job.escrow_amount\n        .checked_sub(delegation_amount)\n        .ok_or(AgentProtocolError::InsufficientEscrow)?;"
+  },
+  {
+   "h": "No completion with open children",
+   "path": "agent-protocol/programs/agent-protocol/src/instructions/update_job.rs",
+   "a": 16,
+   "b": 29,
+   "code": "pub fn handler(ctx: Context<UpdateJob>, result_uri: String) -> Result<()> {\n    require!(!result_uri.is_empty(), AgentProtocolError::EmptyResultUri);\n\n    let job = &mut ctx.accounts.job;\n\n    require!(\n        job.status == JobStatus::Pending || job.status == JobStatus::InProgress,\n        AgentProtocolError::InvalidJobStatus\n    );\n    require!(job.active_children == 0, AgentProtocolError::UnresolvedChildren);\n\n    job.result_uri = result_uri.clone();\n    job.status = JobStatus::Completed;\n    job.completed_at = Some(Clock::get()?.unix_timestamp);"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Self-invocation check is one key deep.",
+   "body": "`client != agent_profile.owner` stops the obvious self-hire, but a second wallet passes it. Ratings and volume from such jobs are self-dealing.",
+   "security": true
+  },
+  {
+   "t": "Token accounts in `remaining_accounts`.",
+   "body": "For token jobs the vault, mint and token program arrive as remaining accounts. The program checks the vault’s mint and owner and the token program id; any new instruction that reads remaining accounts must do the same.",
+   "security": true
+  },
+  {
+   "t": "No arbiter, no recourse after completion.",
+   "body": "A client who hires without an arbiter cannot dispute a completed job, even an obviously bad one. Choose an arbiter for anything valuable.",
+   "security": true
+  },
+  {
+   "t": "Nonce contention.",
+   "body": "Clients must read the current `job_nonce` immediately before sending and retry on `InvalidNonce`."
+  },
+  {
+   "t": "Delegation can strand budget.",
+   "body": "If a sub-agent never completes, the parent cannot complete either until the child is cancelled or resolved."
+  }
+ ],
+ "exercise": {
+  "h": "hire an agent and complete the job",
+  "steps": [
+   "Open [the Agent Protocol console](/dapps/agent-protocol/) on Devnet as the agent owner. Run `register_agent` with a name, description, capabilities bit mask (for example 32 for general) and `price_lamports` 1000000.",
+   "Switch to the client wallet. List **AgentProfile** accounts, copy the agent’s profile and note its `jobNonce`.",
+   "Run `invoke_agent` with that profile, a description, `payment_amount` 1000000, `auto_release_seconds` empty, the nonce you noted, no arbiter, fee 0 and no token mint. Then run it again with the same nonce.",
+   "As the agent owner, run `update_job` on the new job with a `result_uri`.",
+   "As the client, run `release_payment`. If the console asks for the optional `parent_job`, use the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) and pass `parentJob: null`."
+  ],
+  "expect": [
+   "The second `invoke_agent` with the old nonce fails with `InvalidNonce`.",
+   "After `update_job` the job shows `status` completed and your result URI; after release the agent owner’s balance rises by 0.001 SOL."
+  ],
+  "stretch": "As the agent, delegate half of a fresh job to another agent with `delegate_task`, then try `update_job` on the parent before the child is resolved."
+ },
+ "check": [
+  {
+   "q": "Why must the client pass the agent’s current `job_nonce`?",
+   "a": "It is part of the job PDA’s seeds and must equal the stored value, so each hire gets a unique address and a replayed or duplicated request fails with `InvalidNonce`."
+  },
+  {
+   "q": "Where does a child job’s budget come from?",
+   "a": "From the parent job’s escrow: `delegate_task` subtracts it from `parent_job.escrow_amount` (failing with `InsufficientEscrow` if too little remains) and moves it to the child job."
+  },
+  {
+   "q": "What stops an agent marking a job complete while a sub-agent is still working?",
+   "a": "`update_job` requires `active_children == 0`; each open child increments the parent’s counter until it is resolved."
+  },
+  {
+   "q": "Why do two clients hiring the same agent at once sometimes see an error?",
+   "a": "Both read the same `job_nonce`; the first transaction increments it, so the second fails with `InvalidNonce` and must retry with the new value."
+  }
+ ]
+}

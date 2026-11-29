@@ -1,0 +1,125 @@
+{
+ "learn": [
+  "Namespace agent wallets under an organisation with seeds `[\"agent_wallet\", org, agent_id]`.",
+  "Apply a per-transaction limit, a calendar-day limit and a platform fee before a SOL transfer.",
+  "Escrow SOL with a funder, recipient and arbiter, and close an account by hand (zero lamports, reassign, shrink).",
+  "Compare advisory limits (funds in the signer’s wallet) with custodial ones (funds in a PDA)."
+ ],
+ "prereqs": [
+  "Foundations 1.2 and 1.4.",
+  "Lesson 7.3 (Seedless Agent Wallet) for the custodial version of spending limits.",
+  "A Devnet wallet with about 0.05 SOL and Node.js with `@solana/web3.js` to derive addresses."
+ ],
+ "know": "If you have used a corporate expense tool that blocks a card payment over a limit: the tool checks the rule, but the money still comes from the company account the card draws on. AgentWallet’s limits work the same way; the program checks the rule and then pays from the signer’s own wallet.",
+ "concepts": [
+  {
+   "h": "Wallet records keyed by organisation",
+   "body": [
+    "`create_agent_wallet` creates a record at `[\"agent_wallet\", org, agent_id]` storing the authority, the per-transaction limit, the daily limit and a counter of today’s spend. `org` is any public key that groups agents; `agent_id` is a string of up to 64 bytes in the handler, but as a seed it must fit in 32 bytes, so the effective limit is 32."
+   ]
+  },
+  {
+   "h": "Limits, then a fee, then two transfers",
+   "body": [
+    "`transfer_with_limit` checks `is_active`, the per-transaction cap and the daily cap (the day is `unix_timestamp / 86,400`, so it resets at 00:00 UTC), takes `fee_bps` of the amount for the platform’s fee wallet and sends the rest to the recipient. Both transfers come from `authority`, the signer. The record holds no lamports: the same signer could skip the program and pay anyone directly, so these limits help an honest agent stay inside a budget but do not contain a compromised one."
+   ]
+  },
+  {
+   "h": "Escrow with an arbiter",
+   "body": [
+    "`create_escrow` moves `amount` into an escrow PDA at `[\"escrow\", escrow_id]`. The funder or the arbiter can release it to the recipient; the arbiter can refund at any time and anyone can refund after expiry. Release closes the account by hand: it moves the remaining rent to the funder, assigns the account back to the System Program and reallocates it to zero bytes, which is what Anchor’s `close` constraint does for you."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `agentwallet/packages/programs/agentwallet/src/instructions/`.",
+ "walk": [
+  {
+   "h": "Creating the wallet record",
+   "path": "agentwallet/packages/programs/agentwallet/src/instructions/create_agent_wallet.rs",
+   "a": 17,
+   "b": 63,
+   "code": "#[derive(Accounts)]\n#[instruction(agent_id: String, spending_limit_per_tx: u64, daily_limit: u64)]\npub struct CreateAgentWallet<'info> {\n    /// The authority that will own and manage this agent wallet.\n    #[account(mut)]\n    pub authority: Signer<'info>,\n\n    /// The organisation pubkey used as a seed (can be any pubkey representing the org).\n    /// CHECK: This is only used as a PDA seed; no data is read or written.\n    pub org: UncheckedAccount<'info>,\n\n    /// The agent wallet PDA to be initialised.\n    #[account(\n        init,\n        payer = authority,\n        space = 8 + AgentWallet::INIT_SPACE,\n        seeds = [b\"agent_wallet\", org.key().as_ref(), agent_id.as_bytes()],\n        bump,\n    )]\n    pub agent_wallet: Account<'info, AgentWallet>,\n\n    pub system_program: Program<'info, System>,\n}\n\n/// Creates a new agent wallet PDA with the specified spending limits.\npub fn handler(\n    ctx: Context<CreateAgentWallet>,\n    agent_id: String,\n    spending_limit_per_tx: u64,\n    daily_limit: u64,\n) -> Result<()> {\n    // Validate agent_id length (max 64 bytes as declared in state)\n    require!(!agent_id.is_empty(), AgentWalletError::InvalidAmount);\n    require!(agent_id.len() <= 64, AgentWalletError::InvalidAmount);\n\n    let wallet = &mut ctx.accounts.agent_wallet;\n    let clock = Clock::get()?;\n\n    wallet.authority = ctx.accounts.authority.key();\n    wallet.org = ctx.accounts.org.key();\n    wallet.agent_id = agent_id.clone();\n    wallet.spending_limit_per_tx = spending_limit_per_tx;\n    wallet.daily_limit = daily_limit;\n    wallet.daily_spent = 0;\n    wallet.last_reset_day = clock.unix_timestamp / 86400;\n    wallet.is_active = true;\n    wallet.bump = ctx.bumps.agent_wallet;"
+  },
+  {
+   "h": "Limits and fee",
+   "path": "agentwallet/packages/programs/agentwallet/src/instructions/transfer_with_limit.rs",
+   "a": 76,
+   "b": 144,
+   "after": [
+    "`from: authority` in both CPIs is the point to notice: the program authorises nothing the signer could not do alone."
+   ],
+   "code": "pub fn handler(ctx: Context<TransferWithLimit>, amount: u64) -> Result<()> {\n    let wallet = &mut ctx.accounts.agent_wallet;\n    let config = &ctx.accounts.platform_config;\n    let clock = Clock::get()?;\n\n    // --- Check wallet is active ---\n    require!(wallet.is_active, AgentWalletError::WalletInactive);\n\n    // --- Per-transaction limit ---\n    require!(\n        amount <= wallet.spending_limit_per_tx,\n        AgentWalletError::SpendingLimitExceeded\n    );\n\n    // --- Daily limit (reset if new day) ---\n    let current_day = clock.unix_timestamp / 86400;\n    if current_day > wallet.last_reset_day {\n        wallet.daily_spent = 0;\n        wallet.last_reset_day = current_day;\n    }\n\n    let new_daily_spent = wallet\n        .daily_spent\n        .checked_add(amount)\n        .ok_or(AgentWalletError::ArithmeticOverflow)?;\n    require!(\n        new_daily_spent <= wallet.daily_limit,\n        AgentWalletError::DailyLimitExceeded\n    );\n    wallet.daily_spent = new_daily_spent;\n\n    // --- Fee calculation (fee is deducted FROM amount, not added on top) ---\n    let fee = (amount as u128)\n        .checked_mul(config.fee_bps as u128)\n        .ok_or(AgentWalletError::ArithmeticOverflow)?\n        .checked_div(10_000u128)\n        .ok_or(AgentWalletError::InvalidFeeCalculation)? as u64;\n\n    let transfer_amount = amount\n        .checked_sub(fee)\n        .ok_or(AgentWalletError::ArithmeticOverflow)?;\n\n    // --- Transfer fee to fee_wallet ---\n    if fee > 0 {\n        system_program::transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                system_program::Transfer {\n                    from: ctx.accounts.authority.to_account_info(),\n                    to: ctx.accounts.fee_wallet.to_account_info(),\n                },\n            ),\n            fee,\n        )?;\n    }\n\n    // --- Transfer remainder to recipient ---\n    if transfer_amount > 0 {\n        system_program::transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                system_program::Transfer {\n                    from: ctx.accounts.authority.to_account_info(),\n                    to: ctx.accounts.recipient.to_account_info(),\n                },\n            ),\n            transfer_amount,\n        )?;\n    }"
+  },
+  {
+   "h": "Release and a manual close",
+   "path": "agentwallet/packages/programs/agentwallet/src/instructions/escrow.rs",
+   "a": 164,
+   "b": 208,
+   "after": [
+    "After `assign`, Anchor’s exit step sees an account no longer owned by this program and skips writing `is_released` back, which is why the flag never persists: the account is simply gone."
+   ],
+   "code": "pub fn handler_release_escrow(ctx: Context<ReleaseEscrow>) -> Result<()> {\n    let escrow = &mut ctx.accounts.escrow_account;\n    let signer_key = ctx.accounts.signer.key();\n\n    // Authorization: funder or arbiter only.\n    require!(\n        signer_key == escrow.funder || signer_key == escrow.arbiter,\n        AgentWalletError::UnauthorizedArbiter\n    );\n\n    let amount = escrow.amount;\n\n    // Transfer the escrowed amount to the recipient.\n    **escrow.to_account_info().try_borrow_mut_lamports()? -= amount;\n    **ctx\n        .accounts\n        .recipient\n        .to_account_info()\n        .try_borrow_mut_lamports()? += amount;\n\n    escrow.is_released = true;\n\n    emit!(EscrowReleased {\n        escrow: escrow.key(),\n        recipient: ctx.accounts.recipient.key(),\n        amount,\n        released_by: signer_key,\n    });\n\n    // Close the escrow PDA: transfer any remaining lamports (rent) to the funder\n    // and zero out the account data so the runtime garbage-collects it.\n    let remaining = escrow.to_account_info().lamports();\n    **escrow.to_account_info().try_borrow_mut_lamports()? = 0;\n    **ctx\n        .accounts\n        .funder\n        .to_account_info()\n        .try_borrow_mut_lamports()? += remaining;\n\n    // Zero account data to mark as closed.\n    escrow.to_account_info().assign(&anchor_lang::system_program::ID);\n    escrow.to_account_info().realloc(0, false)?;\n\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Advisory limits.",
+   "body": "Every transfer is signed by and paid from `authority`. The limits only bind callers who choose to use the program. Put the funds in a PDA (Lesson 7.3) if a stolen key must be contained.",
+   "security": true
+  },
+  {
+   "t": "Global escrow ids.",
+   "body": "`[\"escrow\", escrow_id]` has no funder in the seeds, so anyone can occupy an id first and your `create_escrow` with the same id fails. Add the funder to the seeds.",
+   "security": true
+  },
+  {
+   "t": "Calendar-day reset.",
+   "body": "The daily limit resets at 00:00 UTC, so an agent can spend the full daily limit at 23:59 and again at 00:00."
+  },
+  {
+   "t": "Seed length vs. the 64-byte check.",
+   "body": "An `agent_id` between 33 and 64 bytes passes the handler’s check in principle but fails earlier at address derivation."
+  },
+  {
+   "t": "Fee rounding.",
+   "body": "Fees round down; tiny transfers pay no fee."
+  }
+ ],
+ "exercise": {
+  "h": "create a wallet record and hit both limits",
+  "intro": [
+   "This program’s hosted IDL carries no PDA information, so the console asks you for every address. Derive them in Node with `PublicKey.findProgramAddressSync(seeds, new PublicKey('4ZAgSBcGgLyKkm7wGPT8wdBLDBz2BTeBqLF4WtC7jtY5'))`."
+  ],
+  "steps": [
+   "Derive `agentWallet` from seeds `[Buffer.from('agent_wallet'), org.toBuffer(), Buffer.from('bot-1')]`, using your own address as `org`, and `platformConfig` from `[Buffer.from('platform_config')]`.",
+   "Open [the AgentWallet console](/dapps/agentwallet/) on Devnet. Run `create_agent_wallet` with `org` = your address, the derived `agent_wallet`, `agent_id` `bot-1`, per-tx limit 2000000 and daily limit 3000000.",
+   "Click **List PlatformConfig accounts** to read `feeWallet` and `feeBps`.",
+   "Run `transfer_with_limit` for 2500000, then 2000000, then 2000000 again, to any recipient.",
+   "Derive an escrow address from `[Buffer.from('escrow'), Buffer.from('my-escrow-1')]` and run `create_escrow` for 1000000 with yourself as funder, another address as recipient and arbiter, and an expiry one hour ahead. Then `release_escrow` it."
+  ],
+  "expect": [
+   "2,500,000 fails with `SpendingLimitExceeded`; the first 2,000,000 succeeds and the second fails with `DailyLimitExceeded`.",
+   "The successful transfer sends `feeBps` of the amount to the fee wallet and the rest to the recipient, both from your wallet.",
+   "After release the escrow account no longer exists and its rent is back in your wallet."
+  ],
+  "stretch": "Move the funds into the agent wallet PDA and pay out with `sub_lamports`, so the limits bind even a stolen authority key."
+ },
+ "check": [
+  {
+   "q": "Can a compromised `authority` key spend beyond the daily limit?",
+   "a": "Yes. The program pays from the authority’s own wallet, so the same key can transfer SOL directly with the System Program and never call `transfer_with_limit`."
+  },
+  {
+   "q": "When does the daily limit reset?",
+   "a": "When `unix_timestamp / 86,400` increases, i.e. at 00:00 UTC, not 24 hours after the first spend."
+  },
+  {
+   "q": "What three steps does `release_escrow` take to close the account, and which Anchor feature does the same?",
+   "a": "It moves the remaining lamports to the funder, assigns the account to the System Program and reallocates it to zero bytes. Anchor’s `close = funder` constraint does this automatically."
+  },
+  {
+   "q": "Why can someone block your escrow before you create it?",
+   "a": "The escrow address depends only on `escrow_id`. Anyone who creates an escrow with that id first occupies the address, and your `init` fails."
+  }
+ ]
+}

@@ -1,0 +1,150 @@
+{
+ "learn": [
+  "Model an append-only log on Solana as one PDA per entry, numbered by a counter stored in a parent account.",
+  "Read Anchor seeds that depend on another account’s data (`agent.total_activities`) and know how a client resolves them.",
+  "Size an account that holds a Borsh `String`, and predict what happens when the input is longer than the space you reserved.",
+  "Judge what an on-chain trace proves (who signed, when, which hash) and what it cannot prove (that the action happened)."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts and ownership) and 1.6 (application state).",
+  "Phantom or Solflare on Devnet with about 0.01 SOL: each trace costs roughly 0.0022 SOL of rent.",
+  "A terminal with Python 3 to turn a SHA-256 digest into the 32-number array the console expects."
+ ],
+ "know": "If you have built an audit log in a database: an `agents` row with a counter and an `events` table keyed by (agent, sequence number). VerifiAgent is that design, except each event row is its own account, the key is a PDA derived from the sequence number, and the row is paid for in rent by whoever writes it.",
+ "concepts": [
+  {
+   "h": "A counter in the parent, one account per child",
+   "body": [
+    "Solana accounts have a fixed size chosen at creation, so an ever-growing list does not fit in one account. The usual pattern is a parent account that stores a counter and a child account per item whose address is derived from that counter. VerifiAgent’s parent is the `Agent` PDA at `[\"agent\", wallet]`; each child is an `ActivityTrace` PDA at `[\"trace\", wallet, total_activities as 8 little-endian bytes]`.",
+    "Because the index is part of the seeds, a client can find trace number 7 without scanning: derive the address and fetch it. Because `init` refuses an address that already exists, the same index can never be written twice, which is what makes the log append-only."
+   ]
+  },
+  {
+   "h": "Seeds that read account data",
+   "body": [
+    "The trace seed uses `agent.total_activities`, a field inside another account. Anchor evaluates it on chain after deserialising `agent`, so the account order in the struct matters: `agent` must come before `trace`. On the client, Anchor’s TypeScript client sees `{kind: \"account\", path: \"agent.total_activities\"}` in the IDL, fetches the agent and derives the address for you. That is why the Sol.College console shows the trace field as derived automatically."
+   ]
+  },
+  {
+   "h": "What a hash on chain does and does not prove",
+   "body": [
+    "A trace stores a 32-byte `action_hash`, a free-text `action_type` and the cluster timestamp. Anyone can later prove that the wallet signed a commitment to some data at that time: hash the claimed data and compare. Nothing proves the data describes something that really happened, or that the agent did not log only its good actions. The derived trust level counts entries and days, both of which the agent controls by paying rent, so treat it as a liveness signal rather than reputation."
+   ]
+  }
+ ],
+ "walk_intro": "All excerpts are from `programs/verifiagent/src/lib.rs` (Anchor 0.29) on the lab branch the devnet program was built from.",
+ "walk": [
+  {
+   "h": "The trace PDA is keyed by the current counter",
+   "body": [
+    "`agent` is loaded first and checked against its own seeds, then `trace` is created at the address that uses the counter’s current value. The wallet pays for the new account."
+   ],
+   "path": "programs/verifiagent/src/lib.rs",
+   "a": 118,
+   "b": 140,
+   "after": [
+    "There is no `has_one` here: the agent is found by seeds from the signer, so a wallet can only append to its own log."
+   ],
+   "code": "#[derive(Accounts)]\npub struct LogActivity<'info> {\n    #[account(\n        mut,\n        seeds = [b\"agent\", wallet.key().as_ref()],\n        bump\n    )]\n    pub agent: Account<'info, Agent>,\n\n    #[account(\n        init,\n        payer = wallet,\n        space = 8 + ActivityTrace::LEN,\n        seeds = [b\"trace\", wallet.key().as_ref(), &agent.total_activities.to_le_bytes()],\n        bump\n    )]\n    pub trace: Account<'info, ActivityTrace>,\n\n    #[account(mut)]\n    pub wallet: Signer<'info>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Writing the entry, then bumping the counter",
+   "body": [
+    "The handler copies the counter into `trace.index` before incrementing it, so trace N always lives at the address derived from N."
+   ],
+   "path": "programs/verifiagent/src/lib.rs",
+   "a": 23,
+   "b": 51,
+   "after": [
+    "`trace.verified = true` is set unconditionally, so the field carries no information. `checked_add(1).unwrap()` turns an overflow into a panic rather than a typed error; returning `ErrorCode` via `ok_or` would give clients a readable failure."
+   ],
+   "code": "    pub fn log_activity(\n        ctx: Context<LogActivity>,\n        action_hash: [u8; 32],\n        action_type: String,\n    ) -> Result<()> {\n        let trace = &mut ctx.accounts.trace;\n        let agent = &mut ctx.accounts.agent;\n\n        trace.agent = agent.key();\n        trace.action_hash = action_hash;\n        trace.action_type = action_type;\n        trace.timestamp = Clock::get()?.unix_timestamp;\n        trace.verified = true;\n        trace.index = agent.total_activities;\n\n        // Increment total activities\n        agent.total_activities = agent.total_activities.checked_add(1).unwrap();\n        agent.last_activity = Clock::get()?.unix_timestamp;\n\n        // Update trust level based on activity count and time\n        agent.trust_level = calculate_trust_level(\n            agent.total_activities,\n            agent.created_at,\n            agent.last_activity,\n        );\n\n        msg!(\"Activity logged: {} (hash: {:?})\", trace.action_type, trace.action_hash);\n        Ok(())\n    }"
+  },
+  {
+   "h": "Space for a String is a guess you must enforce",
+   "body": [
+    "`ActivityTrace::LEN` reserves 100 bytes for `action_type`. Borsh stores a `String` as a 4-byte length followed by UTF-8 bytes, so only 96 bytes of text actually fit, and the program never checks the length."
+   ],
+   "path": "programs/verifiagent/src/lib.rs",
+   "a": 77,
+   "b": 89,
+   "after": [
+    "A longer `action_type` makes Anchor fail when it serialises the account at the end of the instruction (`AccountDidNotSerialize`, error 3004), after the rent was already computed. A `require!(action_type.len() <= 96, …)` at the top, or `#[max_len(96)]` with `InitSpace`, would fail early with a clear error."
+   ],
+   "code": "#[account]\npub struct ActivityTrace {\n    pub agent: Pubkey,\n    pub action_hash: [u8; 32],\n    pub action_type: String,\n    pub timestamp: i64,\n    pub verified: bool,\n    pub index: u64,\n}\n\nimpl ActivityTrace {\n    pub const LEN: usize = 32 + 32 + 100 + 8 + 1 + 8; // 181 bytes (100 for string)\n}"
+  },
+  {
+   "h": "Trust levels from count and age",
+   "path": "programs/verifiagent/src/lib.rs",
+   "a": 149,
+   "b": 174,
+   "after": [
+    "Ages are computed from `Clock::unix_timestamp`, which validators vote on and which can drift by seconds to minutes; it is fine for day-scale thresholds like these and not for anything that needs second precision."
+   ],
+   "code": "fn calculate_trust_level(\n    total_activities: u64,\n    created_at: i64,\n    last_activity: i64,\n) -> TrustLevel {\n    let now = Clock::get().unwrap().unix_timestamp;\n    let days_active = (now - created_at) / 86400;\n\n    // L3: 30+ days active AND 100+ activities\n    if days_active >= 30 && total_activities >= 100 {\n        return TrustLevel::L3Trusted;\n    }\n\n    // L2: 7+ days active AND 20+ activities\n    if days_active >= 7 && total_activities >= 20 {\n        return TrustLevel::L2Active;\n    }\n\n    // L1: 1+ activities (confirmed)\n    if total_activities >= 1 {\n        return TrustLevel::L1Confirmed;\n    }\n\n    // L0: Just registered\n    TrustLevel::L0Registered\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Self-reported history.",
+   "body": "Only the agent’s own wallet writes traces. An agent can log 100 trivial entries over 30 days and reach L3 for about 0.22 SOL in rent. Weighting by independent counterparties, or having a verifier co-sign traces, is what turns a log into reputation.",
+   "security": true
+  },
+  {
+   "t": "`verified` is always true.",
+   "body": "Clients that read `trace.verified` will believe something was checked. Either remove the field or set it only in an instruction a verifier signs.",
+   "security": true
+  },
+  {
+   "t": "`verify_trace` verifies nothing.",
+   "body": "It only logs the account. `Account<ActivityTrace>` does check the program owner and discriminator, so a forged account cannot be passed, but the instruction neither compares a hash nor checks which agent the trace belongs to. Reading the account directly gives the same information without a transaction fee."
+  },
+  {
+   "t": "Trace accounts are never closed.",
+   "body": "Each entry locks about 0.0022 SOL of rent forever. A `close = wallet` instruction for old entries, or batching many hashes into a Merkle root per account, keeps costs bounded."
+  },
+  {
+   "t": "Overlong `action_type` fails late.",
+   "body": "More than 96 bytes of UTF-8 (fewer characters if you use emoji or accented letters) fails at serialisation with error 3004 rather than with a named program error."
+  }
+ ],
+ "exercise": {
+  "h": "log a hashed action and find it by its index",
+  "intro": [
+   "You will create your own agent, log one action whose hash you computed yourself, and then re-derive the trace address to prove it is where the seeds say.",
+   "The console prints account fields in camelCase (`totalActivities`), the way Anchor’s TypeScript client decodes them; the Rust source uses snake_case."
+  ],
+  "steps": [
+   "Open [the VerifiAgent console](/dapps/verifiagent/), choose Devnet and connect your wallet. Run `initialize_agent` and sign.",
+   "Click **List Agent accounts** and find the row whose `walletAddress` is yours. Note `totalActivities` (0) and `trustLevel` (`l0Registered`).",
+   "In a terminal, run `python3 -c \"import hashlib,json;print(json.dumps(list(hashlib.sha256(b'quote SOL/USDC 29 Nov').digest())))\"` and copy the printed array.",
+   "Open `log_activity`, paste the array into `action_hash`, type `swap_quote` in `action_type`, and send.",
+   "Click **List ActivityTrace accounts** and find your entry: `index` 0, your agent’s address in `agent`, the same 32 numbers in `actionHash`.",
+   "Re-derive the address: in a Node REPL with `@solana/web3.js`, run `PublicKey.findProgramAddressSync([Buffer.from('trace'), wallet.toBuffer(), Buffer.alloc(8)], new PublicKey('SZcUAsZ6Rc3f5BAfsbR2CskudsGL5Y6kzQTsgQCaSuZ'))[0].toBase58()` with your wallet as `wallet`, and compare with the trace address the console listed."
+  ],
+  "expect": [
+   "The agent row moves to `totalActivities: 1` and `trustLevel` `l1Confirmed` after the first trace.",
+   "The address you derived matches the listed trace address exactly.",
+   "Your wallet balance drops by the trace rent (about 0.0022 SOL) plus the 5,000-lamport signature fee."
+  ],
+  "stretch": "Send `log_activity` again with an `action_type` of 120 ASCII characters and read the error in the console’s activity log. Then explain why no trace account exists afterwards even though `init` ran."
+ },
+ "check": [
+  {
+   "q": "Why does the program put `agent.total_activities` into the trace seeds instead of letting the client choose an index?",
+   "a": "It ties each trace to exactly one position in the agent’s sequence. `init` fails if that address already exists, so an index cannot be overwritten or skipped, and anyone can derive trace N without scanning."
+  },
+  {
+   "q": "`ActivityTrace::LEN` reserves 100 bytes for `action_type`. What is the longest text that fits, and why?",
+   "a": "96 bytes of UTF-8. Borsh writes a 4-byte little-endian length before the string bytes, and that prefix comes out of the same 100 bytes."
+  },
+  {
+   "q": "A trace shows `verified: true`. What has actually been verified?",
+   "a": "Nothing beyond the fact that the agent wallet signed the transaction that created it. The handler sets the flag unconditionally; `Account<ActivityTrace>` only guarantees the account is owned by this program and has the right discriminator."
+  },
+  {
+   "q": "How could an agent reach trust level L3 without doing useful work, and what change would make that harder?",
+   "a": "Log 100 arbitrary hashes spread over 30 days, paying only rent and fees. Requiring a counterparty or verifier signature per trace, or weighting by distinct counterparties, would make self-logging insufficient."
+  }
+ ]
+}

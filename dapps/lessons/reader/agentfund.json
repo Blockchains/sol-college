@@ -1,0 +1,115 @@
+{
+ "learn": [
+  "Snapshot terms from another program’s account and verify them with a typed cross-program read.",
+  "Release crowdfunded money milestone by milestone after a contribution-weighted vote.",
+  "Count votes passed in `remaining_accounts` safely: type, owner, project, milestone and duplicates.",
+  "Give contributors a refund path when the goal is missed."
+ ],
+ "prereqs": [
+  "Foundations 1.4 and 1.6.",
+  "Lesson 6.1 (AgentEscrow) for a single-release escrow.",
+  "A Devnet wallet with about 0.02 SOL."
+ ],
+ "know": "This is Kickstarter with staged payouts: backers pledge until a deadline, and if the goal is reached the creator is paid in instalments, each one approved by backers weighted by how much they put in. If the goal is missed, backers get their money back.",
+ "concepts": [
+  {
+   "h": "Terms come from the registry",
+   "body": [
+    "AgentFund has three programs. The `agent_registry` program stores a `ProjectAccount` with goal, deadline, milestone count, mint and creator. `initialize_escrow` in the escrow program takes that account as `Account<ProjectAccount>` from the registry crate, so Anchor checks it is owned by the registry program and has the right discriminator, and then requires every argument to equal the stored terms."
+   ]
+  },
+  {
+   "h": "Votes are accounts",
+   "body": [
+    "A contributor’s `Contribution` at `[\"contribution\", project, contributor]` accumulates deposits. `vote_milestone` creates `[\"vote\", project, voter, milestone]` with `init`, so each contributor votes once per milestone, with weight equal to their contribution at that moment."
+   ]
+  },
+  {
+   "h": "Anyone can crank a release",
+   "body": [
+    "`release_milestone` does not need the creator’s signature. The caller passes vote accounts as remaining accounts; the program deserialises each one with `Account::try_from` (owner and discriminator), checks project and milestone, rejects duplicates and sums yes weight. More than half of `total_deposited` must approve. Each milestone pays `total / milestone_count`, and the last pays whatever remains."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/escrow/src/`.",
+ "walk": [
+  {
+   "h": "Checking terms against the registry",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 73,
+   "b": 108,
+   "code": "    pub fn initialize_escrow(\n        ctx: Context<InitializeEscrow>,\n        project: Pubkey,\n        goal_amount: u64,\n        deadline: i64,\n        milestone_count: u8,\n        token_mint: Pubkey,\n    ) -> Result<()> {\n        require!(goal_amount > 0, EscrowError::InvalidGoalAmount);\n        require!(milestone_count > 0, EscrowError::InvalidMilestoneCount);\n        let now = Clock::get()?.unix_timestamp;\n        require!(deadline > now, EscrowError::InvalidDeadline);\n\n        // SECURITY: `creator` is NOT a free instruction argument — it is bound\n        // to the `creator` signer, so the address that later receives every\n        // milestone payout must have authorized this escrow's creation.\n        //\n        // SECURITY (#3): escrow terms are additionally bound on-chain to the\n        // registry's ProjectAccount. `Account<ProjectAccount>` already\n        // enforced owner == agent_registry::ID + the account discriminator;\n        // here we require the account to BE the project and every term to\n        // match it exactly, so nobody — not even through a non-AgentFund\n        // client — can claim the [ESCROW_SEED, project] slot with terms that\n        // differ from what the creator registered.\n        let rp = &ctx.accounts.registry_project;\n        require_keys_eq!(rp.key(), project, EscrowError::RegistryProjectMismatch);\n        require_keys_eq!(rp.creator, ctx.accounts.creator.key(), EscrowError::InvalidCreator);\n        require!(rp.goal_amount == goal_amount, EscrowError::TermsMismatch);\n        require!(rp.deadline == deadline, EscrowError::TermsMismatch);\n        require!(rp.milestone_count == milestone_count, EscrowError::TermsMismatch);\n        require_keys_eq!(rp.token_mint, token_mint, EscrowError::TermsMismatch);\n        let escrow = &mut ctx.accounts.escrow;\n        escrow.project = project;\n        escrow.creator = ctx.accounts.creator.key();\n        escrow.token_mint = token_mint;\n        escrow.goal_amount = goal_amount;"
+  },
+  {
+   "h": "One vote per contributor and milestone",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 354,
+   "b": 401,
+   "code": "    pub fn vote_milestone(\n        ctx: Context<VoteMilestone>,\n        project: Pubkey,\n        milestone_index: u8,\n        support: bool,\n    ) -> Result<()> {\n        let escrow = &ctx.accounts.escrow;\n        require_keys_eq!(escrow.project, project, EscrowError::ProjectMismatch);\n        require!(\n            milestone_index < escrow.milestone_count,\n            EscrowError::InvalidMilestoneIndex\n        );\n        require!(\n            milestone_index >= escrow.milestone_index,\n            EscrowError::MilestoneAlreadyReleased\n        );\n\n        let contribution = &ctx.accounts.contribution;\n        require_keys_eq!(contribution.project, project, EscrowError::ProjectMismatch);\n        require_keys_eq!(\n            contribution.contributor,\n            ctx.accounts.voter.key(),\n            EscrowError::NotAContributor\n        );\n\n        let now = Clock::get()?.unix_timestamp;\n        let weight = contribution.amount;\n\n        let vote = &mut ctx.accounts.vote_account;\n        vote.voter = ctx.accounts.voter.key();\n        vote.project = project;\n        vote.milestone_index = milestone_index;\n        vote.support = support;\n        vote.weight = weight;\n        vote.timestamp = now;\n        vote.bump = ctx.bumps.vote_account;\n\n        emit!(VoteCast {\n            project,\n            voter: vote.voter,\n            milestone_index,\n            support,\n            weight,\n            timestamp: now,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Counting votes from remaining accounts",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 441,
+   "b": 492,
+   "code": "        require_keys_eq!(\n            ctx.accounts.creator.key(),\n            ctx.accounts.escrow.creator,\n            EscrowError::InvalidCreator\n        );\n\n        // Tally approving weight from the supplied VoteAccount PDAs.\n        // Every account is re-validated (owner + discriminator via\n        // `Account::try_from`, plus project/milestone match) and deduped\n        // by pubkey so a caller can't inflate approval by repeating the\n        // same vote account.\n        let mut approving_weight: u64 = 0;\n        let mut seen: Vec<Pubkey> = Vec::with_capacity(ctx.remaining_accounts.len());\n        for account_info in ctx.remaining_accounts.iter() {\n            if seen.contains(account_info.key) {\n                return err!(EscrowError::DuplicateVoteAccount);\n            }\n            seen.push(*account_info.key);\n\n            let vote: Account<VoteAccount> =\n                Account::try_from(account_info).map_err(|_| error!(EscrowError::InvalidVoteAccount))?;\n            require_keys_eq!(vote.project, project, EscrowError::VoteProjectMismatch);\n            require!(\n                vote.milestone_index == milestone_index,\n                EscrowError::VoteMilestoneMismatch\n            );\n\n            if vote.support {\n                approving_weight = approving_weight\n                    .checked_add(vote.weight)\n                    .ok_or(EscrowError::MathOverflow)?;\n            }\n        }\n\n        let total_deposited = ctx.accounts.escrow.total_deposited;\n        require!(\n            (approving_weight as u128) * 2 > (total_deposited as u128),\n            EscrowError::InsufficientApproval\n        );\n\n        let milestone_count = ctx.accounts.escrow.milestone_count;\n        let released_amount = ctx.accounts.escrow.released_amount;\n        let release_amount = if milestone_index == milestone_count - 1 {\n            // Last milestone sweeps whatever remains.\n            total_deposited\n                .checked_sub(released_amount)\n                .ok_or(EscrowError::MathOverflow)?\n        } else {\n            total_deposited\n                .checked_div(milestone_count as u64)\n                .ok_or(EscrowError::MathOverflow)?\n        };"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Silence counts as no.",
+   "body": "Approval needs yes weight above half of all deposits, so backers who never vote block releases. Long campaigns need a fallback, such as a timeout after which a milestone releases or refunds.",
+   "security": true
+  },
+  {
+   "t": "Validate every remaining account.",
+   "body": "Without `Account::try_from`, the project and milestone checks and the duplicate check, a caller could count a forged or repeated vote. Each of those five checks closes a distinct attack.",
+   "security": true
+  },
+  {
+   "t": "Weight is fixed at vote time.",
+   "body": "A contributor who adds more after voting still has the old weight on that milestone, but the extra raises `total_deposited` and therefore the threshold."
+  },
+  {
+   "t": "Votes cannot be changed.",
+   "body": "Because the vote account uses `init`, a voter who changes their mind cannot update it."
+  },
+  {
+   "t": "Releasing mints as lamports.",
+   "body": "For the native mint the escrow PDA pays the creator by editing lamports; it must keep its own rent-exempt balance, which is why only deposited amounts are released."
+  }
+ ],
+ "exercise": {
+  "h": "read a campaign and predict a release",
+  "steps": [
+   "Open [the AgentFund console](/dapps/agentfund/) on Devnet and list **EscrowAccount** accounts. Note the lab campaign’s `goalAmount`, `totalDeposited`, `milestoneIndex`, `milestoneCount` and `status`.",
+   "List **VoteAccount** accounts and add up the `weight` of votes with `support` true for the current milestone.",
+   "Decide which check `release_milestone` would fail first: goal, status, order or approval (yes weight × 2 must exceed `totalDeposited`).",
+   "Run `release_milestone` for the current milestone with the campaign’s `project` and its creator, passing no vote accounts.",
+   "Run it again with an index one higher than `milestoneIndex`."
+  ],
+  "expect": [
+   "With no vote accounts the approving weight is 0, so a funded, active campaign fails with `InsufficientApproval`; an underfunded one fails earlier with `GoalNotMet`, and a finished one with `CampaignNotActive`.",
+   "The skipped index fails with `MilestoneOutOfOrder` if the earlier checks pass."
+  ],
+  "stretch": "Using the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on), pass the same vote account twice in `remainingAccounts` and confirm `DuplicateVoteAccount`."
+ },
+ "check": [
+  {
+   "q": "How does the escrow program know the `registry_project` account is genuine?",
+   "a": "It is typed as `Account<ProjectAccount>` from the registry crate, so Anchor checks it is owned by the registry program with the right discriminator; the handler then compares its key and terms with the arguments."
+  },
+  {
+   "q": "Why does `vote_milestone` use `init` for the vote account?",
+   "a": "So a second vote by the same contributor on the same milestone fails: the PDA already exists."
+  },
+  {
+   "q": "What approval does a release need?",
+   "a": "Yes votes whose combined weight is more than half of `total_deposited`."
+  },
+  {
+   "q": "Why does the last milestone release `total_deposited - released_amount`?",
+   "a": "Integer division leaves a remainder on earlier milestones; paying the rest at the end empties the escrow exactly."
+  }
+ ]
+}

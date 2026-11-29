@@ -1,0 +1,127 @@
+{
+ "learn": [
+  "Settle a payment that two parties co-sign: the paying agent authorises the token debit, the facilitator authorises the record and pays its rent.",
+  "Split an amount into merchant share and fee in basis points with overflow-safe integer maths, and know which way it rounds.",
+  "Number settlement records with a global nonce and understand the write-lock cost of a single counter account.",
+  "Tell an on-chain settlement from an attestation that a payment happened elsewhere (x402)."
+ ],
+ "prereqs": [
+  "Foundations 1.3 (instructions) and 1.4 (atomicity).",
+  "Lesson 2.6 (Gifter escrow) for SPL token accounts and `transfer_checked`.",
+  "A Devnet wallet with a little SOL for fees."
+ ],
+ "know": "If you have integrated a card processor: the customer authorises the charge, the processor takes a percentage and the merchant gets the rest, and the processor keeps a ledger with a reference number per payment. PincerPay is that processor for AI agents, with the ledger entries as accounts.",
+ "concepts": [
+  {
+   "h": "Two signers, two jobs",
+   "body": [
+    "`settle_payment` requires both `agent` and `authority` (the facilitator) to sign. The agent’s signature is what lets the Token program move tokens out of the agent’s account. The facilitator’s signature, checked against `config.authority` with `has_one`, means only the operator can write settlement records, and the facilitator pays the record’s rent so agents need no SOL beyond their share of the fee."
+   ]
+  },
+  {
+   "h": "Fees in basis points",
+   "body": [
+    "`fee = amount × fee_bps / 10,000`, computed in `u128` so the multiplication cannot overflow, then cast back. Integer division rounds down: at 100 bps, any amount below 100 base units pays no fee. With a 6-decimal stablecoin that is under a ten-thousandth of a dollar, but the same arithmetic with a large `fee_bps` and a low-decimal token can matter. Both transfers use `transfer_checked`, which fails if the `decimals` argument does not match the mint."
+   ]
+  },
+  {
+   "h": "A global nonce and write locks",
+   "body": [
+    "Each record lives at `[\"settlement\", config.nonce]` and the nonce is then incremented. That gives a gap-free sequence, but every settlement writes the same `config` account. Solana runs transactions in parallel only when their writable accounts do not overlap, so all PincerPay settlements execute one after another. Per-merchant or per-agent counters would let unrelated payments run in parallel."
+   ]
+  },
+  {
+   "h": "Recorded, not settled",
+   "body": [
+    "`record_x402_settlement` writes a record for a payment that moved elsewhere, identified by a 64-byte transaction signature, with `fee_amount = 0`. No tokens move. The record is the facilitator’s statement; a reader who wants proof must look up that signature on chain."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `packages/solana-program/programs/pincerpay_facilitator/src/`.",
+ "walk": [
+  {
+   "h": "The record is keyed by the global nonce",
+   "path": "packages/solana-program/programs/pincerpay_facilitator/src/instructions/settle_payment.rs",
+   "a": 6,
+   "b": 47,
+   "after": [
+    "`token::authority = agent` ensures the debited account belongs to the signing agent. The merchant’s token account must equal the one stored at registration. `usdc_mint` itself is not pinned to a specific mint, so any token whose accounts match can be settled."
+   ],
+   "code": "#[derive(Accounts)]\npub struct SettlePayment<'info> {\n    #[account(\n        mut,\n        seeds = [ProgramConfig::SEED],\n        bump = config.bump,\n        has_one = authority,\n    )]\n    pub config: Account<'info, ProgramConfig>,\n\n    #[account(\n        mut,\n        seeds = [MerchantAccount::SEED, &merchant_account.merchant_id],\n        bump = merchant_account.bump,\n        constraint = merchant_account.active @ PincerPayError::MerchantNotActive,\n    )]\n    pub merchant_account: Account<'info, MerchantAccount>,\n\n    #[account(\n        init,\n        payer = authority,\n        space = 8 + SettlementRecord::INIT_SPACE,\n        seeds = [SettlementRecord::SEED, &config.nonce.to_le_bytes()],\n        bump,\n    )]\n    pub settlement_record: Account<'info, SettlementRecord>,\n\n    /// Agent's USDC token account (source)\n    #[account(\n        mut,\n        token::mint = usdc_mint,\n        token::authority = agent,\n    )]\n    pub agent_usdc_account: InterfaceAccount<'info, TokenAccount>,\n\n    /// Merchant's USDC token account (destination)\n    #[account(\n        mut,\n        token::mint = usdc_mint,\n        constraint = merchant_usdc_account.key() == merchant_account.usdc_ata,\n    )]\n    pub merchant_usdc_account: InterfaceAccount<'info, TokenAccount>,"
+  },
+  {
+   "h": "Fee split and two transfers",
+   "path": "packages/solana-program/programs/pincerpay_facilitator/src/instructions/settle_payment.rs",
+   "a": 79,
+   "b": 116,
+   "code": "pub fn handler(ctx: Context<SettlePayment>, amount: u64, decimals: u8) -> Result<()> {\n    require!(amount > 0, PincerPayError::ZeroAmount);\n\n    let fee_bps = ctx.accounts.config.fee_bps as u128;\n    let fee_amount = (amount as u128)\n        .checked_mul(fee_bps)\n        .ok_or(PincerPayError::Overflow)?\n        .checked_div(10_000)\n        .ok_or(PincerPayError::Overflow)? as u64;\n    let merchant_amount = amount\n        .checked_sub(fee_amount)\n        .ok_or(PincerPayError::Overflow)?;\n\n    // CPI: TransferChecked from agent → merchant (net of fee)\n    if merchant_amount > 0 {\n        let cpi_accounts = TransferChecked {\n            from: ctx.accounts.agent_usdc_account.to_account_info(),\n            mint: ctx.accounts.usdc_mint.to_account_info(),\n            to: ctx.accounts.merchant_usdc_account.to_account_info(),\n            authority: ctx.accounts.agent.to_account_info(),\n        };\n        let cpi_program = ctx.accounts.token_program.to_account_info();\n        let cpi_ctx = CpiContext::new(cpi_program, cpi_accounts);\n        token_interface::transfer_checked(cpi_ctx, merchant_amount, decimals)?;\n    }\n\n    // CPI: TransferChecked from agent → fee vault (fee portion)\n    if fee_amount > 0 {\n        let cpi_accounts = TransferChecked {\n            from: ctx.accounts.agent_usdc_account.to_account_info(),\n            mint: ctx.accounts.usdc_mint.to_account_info(),\n            to: ctx.accounts.fee_vault_usdc_account.to_account_info(),\n            authority: ctx.accounts.agent.to_account_info(),\n        };\n        let cpi_program = ctx.accounts.token_program.to_account_info();\n        let cpi_ctx = CpiContext::new(cpi_program, cpi_accounts);\n        token_interface::transfer_checked(cpi_ctx, fee_amount, decimals)?;\n    }"
+  },
+  {
+   "h": "Attesting an external payment",
+   "path": "packages/solana-program/programs/pincerpay_facilitator/src/instructions/record_x402_settlement.rs",
+   "a": 43,
+   "b": 79,
+   "after": [
+    "`agent` is an unchecked account and nothing verifies the hash against a real transaction. Totals on the merchant account therefore mix proven settlements with facilitator claims; `tx_type` tells them apart."
+   ],
+   "code": "pub fn handler(\n    ctx: Context<RecordX402Settlement>,\n    amount: u64,\n    x402_tx_hash: [u8; 64],\n) -> Result<()> {\n    require!(amount > 0, PincerPayError::ZeroAmount);\n\n    // Verify tx hash is not all zeros (must be a real x402 settlement hash)\n    let all_zero = x402_tx_hash.iter().all(|&b| b == 0);\n    require!(!all_zero, PincerPayError::InvalidX402TxHash);\n\n    // Update merchant stats (recording only — no token transfer)\n    let merchant = &mut ctx.accounts.merchant_account;\n    merchant.total_settled = merchant\n        .total_settled\n        .checked_add(amount)\n        .ok_or(PincerPayError::Overflow)?;\n    merchant.settlement_count = merchant\n        .settlement_count\n        .checked_add(1)\n        .ok_or(PincerPayError::Overflow)?;\n\n    // Create settlement record\n    let clock = Clock::get()?;\n    let config = &mut ctx.accounts.config;\n    let settlement = &mut ctx.accounts.settlement_record;\n    settlement.nonce = config.nonce;\n    settlement.agent = ctx.accounts.agent.key();\n    settlement.merchant = merchant.owner;\n    settlement.merchant_account = merchant.key();\n    settlement.amount = amount;\n    settlement.fee_amount = 0; // Fee already deducted off-chain by the facilitator\n    settlement.slot = clock.slot;\n    settlement.tx_type = TX_TYPE_X402_RECORDED;\n    settlement.x402_tx_hash = x402_tx_hash;\n    settlement.timestamp = clock.unix_timestamp;\n    settlement.bump = ctx.bumps.settlement_record;"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Merchant totals can be inflated.",
+   "body": "`record_x402_settlement` adds to `total_settled` without moving tokens. Anyone ranking merchants by volume should count only `TX_TYPE_DIRECT` records or verify each x402 signature.",
+   "security": true
+  },
+  {
+   "t": "Unpinned mint.",
+   "body": "Any mint is accepted as long as the merchant’s stored token account uses it. A facilitator that reports “USDC settled” should also check `usdc_mint` against the real USDC mint address.",
+   "security": true
+  },
+  {
+   "t": "Fee rounding.",
+   "body": "Splitting a payment into many tiny ones avoids the fee because each rounds down to zero. Set a minimum amount or round the fee up with `(amount × bps + 9,999) / 10,000`."
+  },
+  {
+   "t": "Serialised throughput.",
+   "body": "The single `config` nonce makes every settlement contend for one write lock."
+  },
+  {
+   "t": "Deregistered merchants keep their account.",
+   "body": "`deregister_merchant` sets `active = false` but does not close the account or return its rent."
+  }
+ ],
+ "exercise": {
+  "h": "audit the facilitator’s ledger",
+  "steps": [
+   "Open [the PincerPay console](/dapps/pincerpay/) on Devnet and connect.",
+   "Click **List ProgramConfig accounts**: note `authority`, `feeBps` (100) and `nonce`.",
+   "Click **List SettlementRecord accounts**. For the direct settlement, check that `feeAmount` = `amount` × 100 ÷ 10,000 rounded down. For the x402 record, confirm `feeAmount` is 0 and `txType` differs.",
+   "Click **List MerchantAccount accounts** and reconcile `totalSettled` and `settlementCount` against the records you found.",
+   "Run `register_merchant` from your own wallet with any 16-byte id and 32-byte name (JSON arrays of numbers) and read the error."
+  ],
+  "expect": [
+   "The merchant’s `totalSettled` is the sum of both records, the direct one and the attested x402 one.",
+   "`register_merchant` fails with `ConstraintHasOne` (2001): your wallet is not `config.authority`."
+  ],
+  "stretch": "Rewrite the record seeds to `[\"settlement\", merchant_account, merchant.settlement_count]` and explain what that changes for parallelism and for clients that look records up."
+ },
+ "check": [
+  {
+   "q": "Why must both the agent and the facilitator sign `settle_payment`?",
+   "a": "The agent’s signature authorises the Token program to debit its token account; the facilitator’s signature satisfies `has_one = authority` on the config so only the operator writes settlement records, and it pays their rent."
+  },
+  {
+   "q": "At 100 bps, what fee is charged on 150 base units? On 99?",
+   "a": "1 unit on 150 (150 × 100 ÷ 10,000 = 1.5, rounded down) and 0 on 99."
+  },
+  {
+   "q": "Why can two unrelated PincerPay settlements not execute in parallel?",
+   "a": "Both write the `config` account to read and bump the global nonce, and the runtime serialises transactions that write the same account."
+  },
+  {
+   "q": "What does an x402 settlement record prove?",
+   "a": "Only that the facilitator authority signed a statement about an amount and a 64-byte signature. No tokens moved in that instruction; verifying the payment means fetching that transaction."
+  }
+ ]
+}

@@ -1,0 +1,129 @@
+{
+ "learn": [
+  "Use the request–callback pattern: a program writes a request account, an off-chain worker answers by calling back into a program you name.",
+  "Prove to a callback that the caller is the oracle by making the oracle’s config PDA a signer with `invoke_signed`.",
+  "Create or resize an account manually (`create_account`, `resize`, top-up rent) when its size depends on input.",
+  "Lock an initialiser to a fixed admin key."
+ ],
+ "prereqs": [
+  "Foundations 1.3 (instructions and programs).",
+  "Lesson 7.12 or 7.13 for oracles you have to trust.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) for one step."
+ ],
+ "know": "If you have used webhooks: you register a URL, the service does slow work elsewhere and then calls your URL with the result, signing the request so you know it is genuine. This oracle is a webhook for programs. The “URL” is a program id plus an instruction discriminator, and the “signature” is a PDA that only the oracle program can sign for.",
+ "concepts": [
+  {
+   "h": "Requests are accounts",
+   "body": [
+    "A program cannot call an HTTP API. Instead, a user writes an `Inference` account at `[\"inference\", user, chat_context]` holding the question, the callback program id, the 8-byte discriminator of the instruction to call and any extra accounts the callback needs. An off-chain worker watches for unprocessed inference accounts, asks a language model, and submits the answer."
+   ]
+  },
+  {
+   "h": "Callbacks signed by a PDA",
+   "body": [
+    "The worker signs `callback_from_llm` with the hard-coded `ORACLE_IDENTITY` key. The oracle program then builds an instruction for the callback program whose first account is its own config PDA marked as a signer, and calls it with `invoke_signed` using the seeds `[\"config\", bump]`. Only the oracle program can produce that signature, so a callback that checks “first account is the oracle’s config PDA and it signed” knows the answer came through the oracle. The bundled `callback_test` instruction shows the check."
+   ]
+  },
+  {
+   "h": "Accounts sized by input",
+   "body": [
+    "`create_chat` sizes the chat account exactly from the prompt length. `create_llm_inference` creates the inference account itself with `create_account` the first time, and on reuse calls `resize` and transfers the extra rent, so one account per chat is reused for every question."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/solana-llm-oracle/src/instructions/`.",
+ "walk": [
+  {
+   "h": "The callback: the config PDA signs",
+   "path": "programs/solana-llm-oracle/src/instructions/callback_from_llm.rs",
+   "a": 8,
+   "b": 67,
+   "after": [
+    "`program` is whatever the oracle passes; the handler does not compare it with `inference.callback_program_id`, and it does not check `is_processed` first. Both are safe only because the oracle identity is trusted to pass the right values."
+   ],
+   "code": "#[derive(Accounts)]\npub struct CallbackFromLlm<'info> {\n    #[account(mut, address = ORACLE_IDENTITY)]\n    pub payer: Signer<'info>,\n    #[account(\n        seeds = [b\"config\"],\n        bump = config.bump\n    )]\n    pub config: Account<'info, Config>,\n    /// CHECK: we accept any inference // can't be the user signing so no seed validations\n    #[account(mut)]\n    pub inference: Account<'info, Inference>,\n    /// CHECK: the callback program; this ixn is just a proxy\n    pub program: AccountInfo<'info>,\n}\n\nimpl<'info> CallbackFromLlm<'info> {\n    pub fn callback_from_llm(\n        &mut self,\n        response: String,\n        remaining_accounts: Vec<AccountInfo<'info>>,\n    ) -> Result<()> {\n        let response_data = [\n            self.inference.callback_discriminator.to_vec(),\n            response.try_to_vec()?, // to_vec clones the value into a new Vec<>, is there any CU effective alternative?\n        ]\n        .concat();\n\n        let mut account_metas = vec![AccountMeta {\n            pubkey: self.config.key(),\n            is_signer: true,\n            is_writable: false,\n        }];\n\n        account_metas.extend(self.inference.callback_account_metas.iter().map(|meta| {\n            AccountMeta {\n                pubkey: meta.pubkey,\n                is_signer: false, // saves a lot of issues as false always\n                is_writable: meta.is_writable,\n            }\n        }));\n\n        self.inference.is_processed = true;\n\n        let instruction = Instruction {\n            program_id: self.program.key(),\n            accounts: account_metas,\n            data: response_data,\n        };\n\n        let mut account_infos = vec![self.config.to_account_info()];\n        account_infos = [account_infos, remaining_accounts].concat();\n\n        invoke_signed(\n            &instruction,\n            &account_infos,\n            &[&[b\"config\", &[self.config.bump]]],\n        )?;\n        Ok(())\n    }"
+  },
+  {
+   "h": "How a consumer verifies the caller",
+   "path": "programs/solana-llm-oracle/src/instructions/callback_test.rs",
+   "a": 5,
+   "b": 22,
+   "after": [
+    "A consumer in another program must also check the account’s address equals the oracle’s config PDA (derived from the oracle program id), not just that some account signed."
+   ],
+   "code": "#[derive(Accounts)]\npub struct CallbackTest<'info> {\n    #[account(\n        seeds = [b\"config\"],\n        bump = config.bump\n    )]\n    pub config: Account<'info, Config>,\n}\n\nimpl CallbackTest<'_> {\n    pub fn callback_test(&mut self, response: String) -> Result<()> {\n        if !self.config.to_account_info().is_signer {\n            return Err(ProgramError::InvalidAccountData.into());\n        }\n        msg!(\"Callback response: {:?}\", response);\n        Ok(())\n    }\n}"
+  },
+  {
+   "h": "Create or resize the request",
+   "path": "programs/solana-llm-oracle/src/instructions/create_llm_inference.rs",
+   "a": 37,
+   "b": 99,
+   "code": "    ) -> Result<()> {\n        let rent = Rent::get()?;\n        let space = Inference::space(&text, account_metas.as_ref().map_or(0, |m| m.len()));\n        let inference_info = self.inference.to_account_info();\n        let current_len = inference_info.data_len();\n\n        let mut additional_rent = rent.minimum_balance(space);\n\n        let user_info = self.user.to_account_info();\n        let system_program_info = self.system_program.to_account_info();\n\n        if inference_info.owner.eq(&system_program::ID) {\n            let create_instruction = create_account(\n                &self.user.key(),\n                &self.inference.key(),\n                additional_rent,\n                space as u64,\n                &crate::ID,\n            );\n\n            let account_infos = [user_info, inference_info, system_program_info];\n\n            let user = self.user.key();\n            let chat_context = self.chat_context.key();\n            let signers_seeds: &[&[&[u8]]] = &[&[\n                Inference::seed(),\n                user.as_ref(),\n                chat_context.as_ref(),\n                &[bumps.inference],\n            ]];\n            invoke_signed(&create_instruction, &account_infos, signers_seeds)?;\n        } else {\n            additional_rent = additional_rent.saturating_sub(rent.minimum_balance(current_len));\n            inference_info.resize(space)?;\n\n            if additional_rent > 0 {\n                let cpi_context = CpiContext::new(\n                    system_program_info,\n                    Transfer {\n                        from: user_info,\n                        to: inference_info,\n                    },\n                );\n\n                transfer(cpi_context, additional_rent)?;\n            }\n        }\n\n        let inference = &mut self.inference;\n        let mut inference_data = inference.try_borrow_mut_data()?;\n        let mut inference =\n            Inference::try_deserialize_unchecked(&mut inference_data.as_ref()).unwrap_or_default();\n\n        inference.chat_context = self.chat_context.key();\n        inference.user = self.user.key();\n        inference.text = text;\n        inference.callback_program_id = callback_program_id;\n        inference.callback_discriminator = callback_discriminator;\n        inference.callback_account_metas = account_metas.unwrap_or_default();\n        inference.is_processed = false;\n\n        inference.try_serialize(&mut inference_data.as_mut())?;\n        Ok(())"
+  },
+  {
+   "h": "Only one admin can initialise",
+   "path": "programs/solana-llm-oracle/src/instructions/initialize.rs",
+   "a": 5,
+   "b": 19,
+   "code": "#[derive(Accounts)]\npub struct Initialize<'info> {\n    // Sol.College lab patch: admin is the lab deployer (upstream grvFMyb...).\n    #[account(mut, address = pubkey!(\"BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv\"))]\n    pub admin: Signer<'info>,\n    #[account(\n        init,\n        payer = admin,\n        space = 8 + Config::INIT_SPACE,\n        seeds = [b\"config\"],\n        bump\n    )]\n    pub config: Account<'info, Config>,\n    pub system_program: Program<'info, System>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Callbacks that do not check the signer.",
+   "body": "If your callback accepts any caller, anyone can invoke it with a fake answer. Require the oracle’s config PDA as a signer and check its address.",
+   "security": true
+  },
+  {
+   "t": "The oracle is a single key.",
+   "body": "`ORACLE_IDENTITY` decides every answer and which program receives it. The chain proves the answer came through that key, not that it is correct.",
+   "security": true
+  },
+  {
+   "t": "Pending requests are overwritten.",
+   "body": "A new `create_llm_inference` for the same chat reuses and resets the account, so an unanswered question is replaced silently. Use separate chat contexts for concurrent requests."
+  },
+  {
+   "t": "Answers are bounded by transaction size.",
+   "body": "The response travels as instruction data in one transaction (at most 1,232 bytes in total), so long model outputs must be truncated or stored elsewhere and referenced."
+  },
+  {
+   "t": "Exact-size accounts.",
+   "body": "A chat context sized to its prompt can never hold a longer one; create a new chat instead."
+  }
+ ],
+ "exercise": {
+  "h": "write a request and read the lab’s callback",
+  "steps": [
+   "Open [the LLM Oracle console](/dapps/solana-llm-oracle/) on Devnet and run `create_chat` with a short system prompt as `text` and `seed` 1. List **ChatContext** accounts and find yours.",
+   "Using the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) (slug `solana-llm-oracle`, program `KFHvKB9jJiHs1wv5v7Dbj5sUrs1SYVNCmCckUFBRHXw`), create a chat from the file wallet and call `createLlmInference('What is rent?', programId, discriminator, null).accountsPartial({ chatContext })`. Use the program’s own id and the `callback_test` discriminator from the IDL.",
+   "List **Inference** accounts and find yours: `isProcessed: false`, your text and callback program.",
+   "Call `createLlmInference` again with a longer question and compare the account’s size and lamports before and after.",
+   "Open the lab’s `callback_from_llm` transaction from the Proof section on the explorer. In its inner instructions, find the CPI to `callback_test` and the `Callback response:` log."
+  ],
+  "expect": [
+   "Your request stays unprocessed: the oracle worker is not running for public requests on this devnet deployment.",
+   "The second request resizes the same account and tops up its rent rather than creating a new one.",
+   "In the lab transaction the config PDA appears as a signer of the inner instruction although no private key exists for it."
+  ],
+  "stretch": "Write the account constraint a consumer program would put on its `config` account to accept only this oracle’s callbacks."
+ },
+ "check": [
+  {
+   "q": "How does a callback program know an answer came from the oracle and not from an arbitrary caller?",
+   "a": "The oracle program calls it with `invoke_signed`, making its config PDA `[\"config\"]` a signer. Only the oracle program can sign for that PDA, so the callback checks the account is that PDA and `is_signer` is true."
+  },
+  {
+   "q": "Why does `create_llm_inference` call `create_account` itself instead of using `init`?",
+   "a": "The account is reused: the first call creates it, later calls `resize` it and add rent for the new size. `init` would fail on the second call because the account already exists."
+  },
+  {
+   "q": "What does the chain prove about an oracle answer, and what not?",
+   "a": "That it was submitted by the `ORACLE_IDENTITY` key and passed through the oracle program to the named callback. It does not prove the model’s answer is correct or that the oracle reported it faithfully."
+  },
+  {
+   "q": "Two questions are asked from the same chat before the oracle answers. What happens?",
+   "a": "Both use the same inference account, so the second overwrites the first and only the second can be answered."
+  }
+ ]
+}

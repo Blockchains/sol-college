@@ -1,0 +1,128 @@
+{
+ "learn": [
+  "Escrow a bounty in a task PDA keyed by poster and task id, and release it through assignment, an oracle verdict or a timeout.",
+  "Use a single oracle key stored in a config PDA to gate payouts, and add a liveness fallback when the oracle goes quiet.",
+  "Read `close = poster` and know exactly which lamports leave and when.",
+  "Find the paths where one party can walk away with the other’s value."
+ ],
+ "prereqs": [
+  "Foundations 1.4 and 1.7.",
+  "Lesson 6.12 (BountyGraph) for receipts without an oracle.",
+  "Two Devnet wallets (poster and worker) with about 0.02 SOL each."
+ ],
+ "know": "If you have posted a job on a freelance site that holds the payment until a reviewer signs off: CHAI does that on chain. The poster funds the task, a worker submits a link to the result, and an oracle (the reviewer) approves or rejects it. If the reviewer never answers, the worker is paid automatically after 48 hours.",
+ "concepts": [
+  {
+   "h": "The task escrow",
+   "body": [
+    "`initialize_task` creates `[\"task\", poster, task_id]` and moves the bounty into it in the same instruction, so a task never exists unfunded. The poster can assign an agent, pay one directly with `complete_task`, or wait for a submitted result to be verified."
+   ]
+  },
+  {
+   "h": "Oracle verdicts and a timeout",
+   "body": [
+    "A worker’s `submit_result` creates a result account at `[\"result\", task]` with a URL and its hash, and marks the worker as the assigned agent. The oracle key stored in `[\"oracle_config\"]` calls `verify_result`: pass pays the worker, fail reopens the task. If the oracle has not answered 48 hours after submission, the worker can call `reclaim_timeout` and take the bounty. That fallback protects workers from a dead oracle at the price of paying for unchecked work."
+   ]
+  },
+  {
+   "h": "What closing returns",
+   "body": [
+    "`cancel_task` has `close = poster`: at the end of the instruction Anchor moves every lamport in the task account, bounty and rent, to the poster and marks the account closed. The handler only checks that the task is not Completed, so a poster can cancel even while a result is waiting for the oracle."
+   ]
+  }
+ ],
+ "walk_intro": "From `programs/escrow/src/lib.rs` (the escrow half of the CHAI repo, which is what is deployed).",
+ "walk": [
+  {
+   "h": "Funding at creation",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 201,
+   "b": 217,
+   "code": "#[derive(Accounts)]\n#[instruction(task_id: String)]\npub struct InitializeTask<'info> {\n    #[account(mut)]\n    pub poster: Signer<'info>,\n\n    #[account(\n        init,\n        payer = poster,\n        space = 8 + TaskEscrow::INIT_SPACE,\n        seeds = [b\"task\", poster.key().as_ref(), task_id.as_bytes()],\n        bump\n    )]\n    pub task_escrow: Account<'info, TaskEscrow>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "One result account per task",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 103,
+   "b": 137,
+   "after": [
+    "`[\"result\", task]` has no worker in the seeds, so only one result can ever exist for a task."
+   ],
+   "code": "    pub fn submit_result(\n        ctx: Context<SubmitResult>,\n        result_url: String,\n        url_hash: [u8; 32],\n    ) -> Result<()> {\n        require!(result_url.len() <= 256, EscrowError::UrlTooLong);\n\n        let task_escrow = &mut ctx.accounts.task_escrow;\n        require!(\n            task_escrow.status == TaskStatus::Open || task_escrow.status == TaskStatus::InProgress,\n            EscrowError::InvalidStatus\n        );\n\n        // If task has an assigned agent, only that agent can submit\n        let worker = ctx.accounts.worker.key();\n        if let Some(assigned) = task_escrow.assigned_agent {\n            require!(assigned == worker, EscrowError::WrongAgent);\n        }\n\n        let result = &mut ctx.accounts.task_result;\n        result.task_escrow = task_escrow.key();\n        result.worker = worker;\n        result.result_url = result_url.clone();\n        result.url_hash = url_hash;\n        result.status = ResultStatus::Pending;\n        result.submitted_at = Clock::get()?.unix_timestamp;\n        result.oracle_nonce = 0;\n        result.bump = ctx.bumps.task_result;\n\n        task_escrow.status = TaskStatus::InProgress;\n        task_escrow.assigned_agent = Some(worker);\n\n        msg!(\"Result submitted by {}. URL: {}\", worker, result_url);\n        Ok(())\n    }"
+  },
+  {
+   "h": "The oracle verdict",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 140,
+   "b": 173,
+   "after": [
+    "On failure the task reopens, but the old result account still occupies `[\"result\", task]` and the failed worker is still `assigned_agent`. No one else can submit."
+   ],
+   "code": "    pub fn verify_result(\n        ctx: Context<VerifyResult>,\n        passed: bool,\n    ) -> Result<()> {\n        // Only the registered oracle can call this\n        require!(\n            ctx.accounts.oracle.key() == ctx.accounts.oracle_config.oracle,\n            EscrowError::Unauthorized\n        );\n\n        let result = &mut ctx.accounts.task_result;\n        require!(result.status == ResultStatus::Pending, EscrowError::AlreadySettled);\n\n        let task_escrow = &mut ctx.accounts.task_escrow;\n\n        if passed {\n            // Release bounty to worker\n            **task_escrow.to_account_info().try_borrow_mut_lamports()? -= task_escrow.bounty_amount;\n            **ctx.accounts.worker.to_account_info().try_borrow_mut_lamports()? += task_escrow.bounty_amount;\n\n            task_escrow.status = TaskStatus::Completed;\n            task_escrow.completed_agent = Some(result.worker);\n            task_escrow.completed_at = Some(Clock::get()?.unix_timestamp);\n            result.status = ResultStatus::Verified;\n\n            msg!(\"Result verified. Bounty released to {}\", result.worker);\n        } else {\n            result.status = ResultStatus::Failed;\n            task_escrow.status = TaskStatus::Open; // Re-open for another worker\n            msg!(\"Result failed Oracle verification.\");\n        }\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Cancel closes everything back to the poster",
+   "path": "programs/escrow/src/lib.rs",
+   "a": 321,
+   "b": 332,
+   "code": "#[derive(Accounts)]\npub struct CancelTask<'info> {\n    #[account(mut)]\n    pub poster: Signer<'info>,\n\n    #[account(\n        mut,\n        close = poster, // This instruction moves all lamports (rent + bounty) back to poster\n        constraint = task_escrow.poster == poster.key() @ EscrowError::Unauthorized\n    )]\n    pub task_escrow: Account<'info, TaskEscrow>,\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Poster can cancel after work is submitted.",
+   "body": "`cancel_task` succeeds while a result is pending, returning the bounty to the poster before the oracle rules or the timeout runs. Block cancellation once a result exists, or once a worker is assigned.",
+   "security": true
+  },
+  {
+   "t": "Anyone can be the oracle first.",
+   "body": "`initialize_oracle` creates the singleton config for whoever calls it first, with any oracle key. Gate it on the upgrade authority as Lesson 7.9 does.",
+   "security": true
+  },
+  {
+   "t": "Failed results block the task.",
+   "body": "After a failed verdict, the result PDA still exists and the worker stays assigned, so the task can only be completed to that worker or cancelled."
+  },
+  {
+   "t": "Timeout pays unchecked work.",
+   "body": "`reclaim_timeout` pays after 48 hours of oracle silence regardless of quality. That is a deliberate liveness trade-off; make sure the oracle is monitored."
+  },
+  {
+   "t": "Strings in seeds.",
+   "body": "`task_id` has `#[max_len(50)]`, but as a seed it must be at most 32 bytes."
+  }
+ ],
+ "exercise": {
+  "h": "submit work, then watch the poster cancel",
+  "steps": [
+   "Open [the CHAI console](/dapps/chai-sol/) on Devnet as the poster. Run `initialize_task` with `task_id` `demo-1`, `bounty_amount` 2000000 and a short description. List **TaskEscrow** accounts and copy the task address.",
+   "Switch to the worker wallet and run `submit_result` with the task address, a `result_url` and any 32-number `url_hash`. List **TaskResult** accounts: status pending.",
+   "Switch back to the poster and run `cancel_task` on the task.",
+   "List **TaskEscrow** accounts again and check both balances on the explorer.",
+   "As the worker, try `submit_result` on a new task created by the poster, then `reclaim_timeout` on it immediately."
+  ],
+  "expect": [
+   "The cancel succeeds although a result was pending: the task account is gone and the poster recovered the 0.002 SOL bounty plus rent; the worker’s result account is left behind.",
+   "The early `reclaim_timeout` fails with `TimeoutNotReached` (48 hours)."
+  ],
+  "stretch": "Add a `require!` to `cancel_task` that blocks cancelling once `assigned_agent` is set, and decide what should happen to the bounty if the worker vanishes."
+ },
+ "check": [
+  {
+   "q": "What does `close = poster` transfer, and when?",
+   "a": "All lamports in the task account, both the bounty and the rent, to the poster, at the end of the instruction after the handler returns successfully; the account is then marked closed."
+  },
+  {
+   "q": "Why can a second worker not submit after a failed verdict?",
+   "a": "The result PDA is `[\"result\", task]` with no worker in the seeds, and the first result account still exists, so `init` fails. The failed worker also remains `assigned_agent`."
+  },
+  {
+   "q": "What protects a worker if the oracle disappears?",
+   "a": "`reclaim_timeout`: 48 hours after submission, with the result still pending, the worker can take the bounty."
+  },
+  {
+   "q": "Which instruction lets a poster deny payment for submitted work, and how would you fix it?",
+   "a": "`cancel_task`, which closes the funded task even with a pending result. Require that no result exists, or that the task is still Open with no assigned agent."
+  }
+ ]
+}

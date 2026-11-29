@@ -1,0 +1,133 @@
+{
+ "learn": [
+  "Store an agent profile at `[\"agent\", wallet]` and separate the operator (`authority`) from the identity (`wallet`).",
+  "Enforce one vouch per voucher per agent with a two-key PDA `[\"vouch\", voucher, agent]`.",
+  "Tell scores that the program computes from scores it merely stores.",
+  "Recognise sybil and self-dealing risks in peer endorsements."
+ ],
+ "prereqs": [
+  "Foundations 1.2 (accounts) and 1.6 (application state).",
+  "Lesson 5.7 (Agent Reputation) covers a richer feedback model; either order works.",
+  "Two Devnet wallets (or two accounts in one wallet) with about 0.01 SOL each."
+ ],
+ "know": "If you have used LinkedIn endorsements: anyone you connect with can endorse you once per skill, and the count goes up, but nobody checks the endorser. Vouch has the same shape on chain, plus a separate score field that the agent’s own operator writes.",
+ "concepts": [
+  {
+   "h": "Profile keyed by the agent’s wallet",
+   "body": [
+    "`register_agent` creates the profile at `[\"agent\", wallet]` and stores the signer as `authority`. The wallet does not sign, so an operator can register an agent key it controls elsewhere. Clients find a profile by deriving the address from the agent’s wallet."
+   ]
+  },
+  {
+   "h": "One vouch per pair",
+   "body": [
+    "A vouch is its own account at `[\"vouch\", voucher, agent]`. Because `init` refuses an existing address, each wallet can vouch for a given agent profile exactly once, and anyone can look up whether a particular wallet has vouched. Each vouch carries a 1–5 score and a comment of up to 128 bytes and increments `total_vouches` on the profile."
+   ]
+  },
+  {
+   "h": "Stored scores are claims",
+   "body": [
+    "The profile has `reputation_score`, `onchain_score`, `vouch_score` and anomaly fields, but the program never calculates them. `update_score` writes whatever the authority sends, and the authority is the operator who registered the agent. Individual vouch scores are not aggregated on chain at all. A reader should treat the stored scores as the operator’s statement and compute its own view from the vouch accounts."
+   ]
+  }
+ ],
+ "walk_intro": "One file: `programs/vouch-program/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Registering a profile",
+   "path": "programs/vouch-program/src/lib.rs",
+   "a": 120,
+   "b": 136,
+   "after": [
+    "`#[instruction(name: String)]` is declared but `name` is not used by any constraint; it can be dropped."
+   ],
+   "code": "#[derive(Accounts)]\n#[instruction(name: String)]\npub struct RegisterAgent<'info> {\n    #[account(\n        init,\n        payer = authority,\n        space = AgentAccount::SIZE,\n        seeds = [b\"agent\", wallet.key().as_ref()],\n        bump\n    )]\n    pub agent: Account<'info, AgentAccount>,\n    /// CHECK: The wallet being registered\n    pub wallet: UncheckedAccount<'info>,\n    #[account(mut)]\n    pub authority: Signer<'info>,\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Scores written by the authority",
+   "path": "programs/vouch-program/src/lib.rs",
+   "a": 43,
+   "b": 68,
+   "after": [
+    "There are no bounds on the values: any `u8`, including scores above 100."
+   ],
+   "code": "    pub fn update_score(\n        ctx: Context<UpdateScore>,\n        reputation_score: u8,\n        onchain_score: u8,\n        vouch_score: u8,\n        anomaly_flags: u8,\n        anomaly_penalty: u8,\n    ) -> Result<()> {\n        let agent = &mut ctx.accounts.agent;\n        agent.reputation_score = reputation_score;\n        agent.onchain_score = onchain_score;\n        agent.vouch_score = vouch_score;\n        agent.anomaly_flags = anomaly_flags;\n        agent.anomaly_penalty = anomaly_penalty;\n        agent.last_scored = Clock::get()?.unix_timestamp;\n\n        emit!(ScoreUpdated {\n            wallet: agent.wallet,\n            reputation_score,\n            onchain_score,\n            anomaly_flags,\n            timestamp: agent.last_scored,\n        });\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Vouching: one PDA per voucher and agent",
+   "path": "programs/vouch-program/src/lib.rs",
+   "a": 152,
+   "b": 167,
+   "code": "#[derive(Accounts)]\npub struct VouchFor<'info> {\n    #[account(\n        init,\n        payer = voucher,\n        space = VouchAccount::SIZE,\n        seeds = [b\"vouch\", voucher.key().as_ref(), agent.key().as_ref()],\n        bump\n    )]\n    pub vouch: Account<'info, VouchAccount>,\n    #[account(mut)]\n    pub agent: Account<'info, AgentAccount>,\n    #[account(mut)]\n    pub voucher: Signer<'info>,\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "The self-vouch check",
+   "path": "programs/vouch-program/src/lib.rs",
+   "a": 70,
+   "b": 101,
+   "after": [
+    "The check compares the voucher with `agent.wallet`, not with `agent.authority`. The operator who registered the agent can therefore vouch for it from the authority wallet."
+   ],
+   "code": "    pub fn vouch_for(\n        ctx: Context<VouchFor>,\n        score: u8,\n        comment: String,\n    ) -> Result<()> {\n        require!(score >= 1 && score <= 5, VouchError::InvalidScore);\n        require!(comment.len() <= 128, VouchError::CommentTooLong);\n        require!(\n            ctx.accounts.voucher.key() != ctx.accounts.agent.wallet,\n            VouchError::CannotVouchSelf\n        );\n\n        let vouch = &mut ctx.accounts.vouch;\n        vouch.voucher = ctx.accounts.voucher.key();\n        vouch.agent = ctx.accounts.agent.key();\n        vouch.score = score;\n        vouch.comment = comment;\n        vouch.timestamp = Clock::get()?.unix_timestamp;\n        vouch.bump = ctx.bumps.vouch;\n\n        let agent = &mut ctx.accounts.agent;\n        agent.total_vouches += 1;\n\n        emit!(VouchSubmitted {\n            voucher: vouch.voucher,\n            agent_wallet: agent.wallet,\n            score,\n            timestamp: vouch.timestamp,\n        });\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Operator-written reputation.",
+   "body": "`update_score` lets the agent’s own operator set its reputation to any value. Any service that reads `reputation_score` as independent evidence is trusting the agent about itself.",
+   "security": true
+  },
+  {
+   "t": "Sybil vouches.",
+   "body": "Creating wallets is free and a vouch costs only rent (about 0.0018 SOL). Ten fresh wallets give ten five-star vouches. Weight vouches by the voucher’s own stake, age or history.",
+   "security": true
+  },
+  {
+   "t": "Operator self-vouch.",
+   "body": "The self-vouch guard checks `agent.wallet` only, so the authority can vouch.",
+   "security": true
+  },
+  {
+   "t": "Unchecked capabilities length.",
+   "body": "`capabilities` has 128 bytes reserved but no `require!`; longer input fails at serialisation with error 3004 instead of a named error."
+  },
+  {
+   "t": "`check_reputation` reads nothing for you.",
+   "body": "It only emits an event naming the checker. Reading the account directly is free; use the event only if you want an on-chain audit trail of checks."
+  }
+ ],
+ "exercise": {
+  "h": "register, vouch and inspect",
+  "steps": [
+   "Open [the Vouch console](/dapps/vouch/), choose Devnet and connect wallet A. Run `register_agent` with `wallet` = wallet B’s address, a short name, description and capabilities.",
+   "Click **List AgentAccount accounts** and find yours: `authority` is A, `wallet` is B, all scores 0. Copy the profile address.",
+   "Still as A, run `vouch_for` with your profile address, score 5 and a comment. It succeeds: the operator vouched for its own agent.",
+   "Run the same `vouch_for` again from A. Then switch the wallet to B and try `vouch_for` on the profile.",
+   "Look at the lab’s own profile in the **List AgentAccount accounts** output: its `reputationScore` (82) was written by the lab deployer, the profile’s own authority, with `update_score`. `update_score` derives the profile from its own `wallet` field, so the console cannot send it; use the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) with `program.methods.updateScore(99,0,0,0,0).accountsPartial({ agent: profile })` if you want to repeat it on a profile you registered from a file wallet."
+  ],
+  "expect": [
+   "The second vouch from A fails because the vouch PDA `[\"vouch\", A, profile]` already exists.",
+   "The vouch from B fails with `CannotVouchSelf`.",
+   "A score written with `update_score` can be any value the authority likes, regardless of how many vouches exist; `totalVouches` is the only figure the vouchers control."
+  ],
+  "stretch": "Write an off-chain scorer that reads all `VouchAccount`s for a profile and ignores vouches from the profile’s authority or from wallets younger than 30 days."
+ },
+ "check": [
+  {
+   "q": "Why can a wallet vouch for an agent only once?",
+   "a": "The vouch account address is derived from `[\"vouch\", voucher, agent]`, and `init` fails if that address already holds an account."
+  },
+  {
+   "q": "Who decides `reputation_score`, and what does the program check about it?",
+   "a": "The profile’s `authority`, the operator who registered it, via `update_score`. The program only checks that the signer is that authority; it does not compute or bound the value."
+  },
+  {
+   "q": "The program rejects self-vouches. How can an operator still vouch for its own agent?",
+   "a": "The check compares the voucher with `agent.wallet`. The operator signs as `authority`, a different key, so the check passes."
+  },
+  {
+   "q": "What would make vouches harder to fake with fresh wallets?",
+   "a": "Making each vouch costly or accountable: require stake, weight by the voucher’s history or age, or accept vouches only from wallets that completed a recorded interaction with the agent."
+  }
+ ]
+}

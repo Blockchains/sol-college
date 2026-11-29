@@ -1,0 +1,128 @@
+{
+ "learn": [
+  "Lock an initialiser to the program’s upgrade authority by reading the `ProgramData` account, so nobody can front-run `initialize`.",
+  "Back an agent with a slashable SOL bond, and keep it slashable through an unbonding period after the lock expires.",
+  "Move slashed funds into an escrow vault and pay victims from it, with a record per slash.",
+  "Know the limits of seeds: a name used as a seed must fit in 32 bytes."
+ ],
+ "prereqs": [
+  "Foundations 1.2, 1.6 and 1.7.",
+  "Lesson 7.12 (Sibyl) for the front-run initialisation problem this program solves.",
+  "A Devnet wallet with about 0.12 SOL. Bonding locks 0.1 devnet SOL for at least seven days."
+ ],
+ "know": "If you have hired a contractor who posts a performance bond: the bond sits with a third party, a claims adjuster can take part of it if the work causes damage, and the money goes to whoever was harmed. Equxi is that arrangement for AI agents, with the admin as adjuster.",
+ "concepts": [
+  {
+   "h": "Initialise once, and only by the deployer",
+   "body": [
+    "Singleton accounts like `[\"config\"]` can be created by whoever calls first. Equxi closes that gap: `initialize` takes the program account and its `ProgramData` account, checks that the program data belongs to this program and that its `upgrade_authority_address` equals the signer. Only the key that can upgrade the program can initialise it, so the admin cannot be front-run after deployment."
+   ]
+  },
+  {
+   "h": "Bonds, expiry and unbonding",
+   "body": [
+    "An operator registers an agent at `[\"agent\", operator, name]` and posts at least 0.1 SOL into a bond PDA at `[\"bond\", agent]` with a lock duration. The bond is slashable while active. After `expires_at` the operator still has to wait a seven-day unbonding period before `withdraw_bond` closes the account and returns everything. Without that window an operator could misbehave and withdraw in the same minute the lock ends, before the admin reacts."
+   ]
+  },
+  {
+   "h": "Slash, escrow, compensate",
+   "body": [
+    "`execute_slash`, signed by the admin, moves lamports from the bond to a vault PDA and writes a `SlashRecord` numbered by the global slash count. `compensate_victim` later pays a victim out of the vault, capped by that record’s amount and the vault’s uncompensated balance, and marks the record compensated. The money path has two steps on purpose: seizing first stops further harm, deciding who is owed comes after."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/equxi/src/instructions/`.",
+ "walk": [
+  {
+   "h": "Only the upgrade authority can initialise",
+   "path": "programs/equxi/src/instructions/initialize.rs",
+   "a": 10,
+   "b": 54,
+   "code": "#[derive(Accounts)]\npub struct Initialize<'info> {\n    #[account(\n        init,\n        payer = payer,\n        space = 8 + Config::INIT_SPACE,\n        seeds = [b\"config\"],\n        bump\n    )]\n    pub config: Account<'info, Config>,\n\n    #[account(\n        init,\n        payer = payer,\n        space = 8 + Vault::INIT_SPACE,\n        seeds = [b\"vault\"],\n        bump\n    )]\n    pub vault: Account<'info, Vault>,\n\n    #[account(mut)]\n    pub payer: Signer<'info>,\n\n    #[account(\n        constraint = program.programdata_address()? == Some(program_data.key())\n            @ EquxiError::ProgramDataMismatch\n    )]\n    pub program: Program<'info, crate::program::Equxi>,\n\n    #[account(\n        // The deployer is the upgrade authority and only they may initialize;\n        // anyone else could otherwise claim the admin role (which can slash\n        // other agents' bonds) before the real operator ever runs initialize.\n        //\n        // Local tests satisfy this too: Anchor.toml sets [test] upgradeable =\n        // true, which makes `anchor test` load the program on the validator\n        // with this same wallet as the upgrade authority, exactly like a real\n        // `anchor deploy`.\n        constraint = program_data.upgrade_authority_address == Some(payer.key())\n            @ EquxiError::InvalidAdminAuthority\n    )]\n    pub program_data: Account<'info, ProgramData>,\n\n    pub system_program: Program<'info, System>,\n}"
+  },
+  {
+   "h": "Posting a bond",
+   "path": "programs/equxi/src/instructions/create_bond.rs",
+   "a": 43,
+   "b": 77,
+   "code": "pub fn handler(ctx: Context<CreateBond>, amount: u64, lock_duration: i64) -> Result<()> {\n    require!(amount >= 100_000_000, EquxiError::BondTooSmall);\n    require!(lock_duration > 0, EquxiError::InvalidAmount);\n\n    let config = &mut ctx.accounts.config;\n    let clock = Clock::get()?;\n    let bond = &mut ctx.accounts.bond;\n\n    // Transfer SOL to bond PDA\n    system_program::transfer(\n        CpiContext::new(\n            ctx.accounts.system_program.to_account_info(),\n            system_program::Transfer {\n                from: ctx.accounts.owner.to_account_info(),\n                to: bond.to_account_info(),\n            },\n        ),\n        amount,\n    )?;\n\n    bond.agent = ctx.accounts.agent.key();\n    bond.operator = ctx.accounts.owner.key();\n    bond.amount = amount;\n    bond.lock_duration = lock_duration;\n    bond.locked_at = clock.unix_timestamp;\n    bond.expires_at = clock.unix_timestamp + lock_duration;\n    bond.is_active = true;\n    bond.bumped = ctx.bumps.bond;\n\n    ctx.accounts.agent.bond_address = bond.key();\n    config.total_bonds += 1;\n\n    msg!(\"Bond created: {} lamports locked\", amount);\n    Ok(())\n}"
+  },
+  {
+   "h": "Slashing into the vault",
+   "path": "programs/equxi/src/instructions/execute_slash.rs",
+   "a": 54,
+   "b": 106,
+   "after": [
+    "The bond is checked against `bond.amount`, not the account’s lamports, so the rent part of the bond account is never slashed."
+   ],
+   "code": "pub fn handler(ctx: Context<ExecuteSlash>, reason: String, slash_amount: u64) -> Result<()> {\n    let clock = Clock::get()?;\n\n    require!(slash_amount > 0, EquxiError::InvalidAmount);\n    require!(\n        ctx.accounts.bond.amount >= slash_amount,\n        EquxiError::InsufficientBond\n    );\n\n    let nonce = ctx.accounts.config.total_slashed;\n\n    // Move slashed collateral: bond -> escrow vault. The admin takes no custody.\n    **ctx.accounts.vault.to_account_info().try_borrow_mut_lamports()? += slash_amount;\n    **ctx.accounts.bond.to_account_info().try_borrow_mut_lamports()? -= slash_amount;\n\n    // Record the slash\n    let reason_bytes = reason.as_bytes();\n    let mut reason_fixed = [0u8; 128];\n    let copy_len = reason_bytes.len().min(128);\n    reason_fixed[..copy_len].copy_from_slice(&reason_bytes[..copy_len]);\n\n    let slash_record = &mut ctx.accounts.slash_record;\n    slash_record.agent = ctx.accounts.agent.key();\n    slash_record.authority = ctx.accounts.authority.key();\n    slash_record.amount = slash_amount;\n    slash_record.reason = reason_fixed;\n    slash_record.nonce = nonce;\n    slash_record.timestamp = clock.unix_timestamp;\n    slash_record.victim = None;\n    slash_record.compensated = false;\n    slash_record.bumped = ctx.bumps.slash_record;\n\n    // Reduce the recorded collateral and update status if fully drained.\n    let bond = &mut ctx.accounts.bond;\n    bond.amount = bond\n        .amount\n        .checked_sub(slash_amount)\n        .ok_or(EquxiError::Overflow)?;\n\n    let agent = &mut ctx.accounts.agent;\n    if bond.amount == 0 {\n        agent.status = AgentStatus::Slashed;\n        bond.is_active = false;\n    }\n\n    // Track escrow totals so the vault can never be over-drawn.\n    let vault = &mut ctx.accounts.vault;\n    vault.total_slashed = vault\n        .total_slashed\n        .checked_add(slash_amount)\n        .ok_or(EquxiError::Overflow)?;\n\n    ctx.accounts.config.total_slashed = nonce.checked_add(1).ok_or(EquxiError::Overflow)?;"
+  },
+  {
+   "h": "Unbonding rules",
+   "path": "programs/equxi/src/instructions/withdraw_bond.rs",
+   "a": 16,
+   "b": 45,
+   "after": [
+    "`saturating_add` means an absurd `expires_at` near `i64::MAX` cannot wrap into the past; the unit tests in the same file pin that behaviour."
+   ],
+   "code": "pub const UNBONDING_PERIOD: i64 = 7 * 24 * 60 * 60;\n\n/// Earliest timestamp at which a bond may be withdrawn.\n///\n/// Kept as a pure function so it can be pinned by unit tests: a clock-dependent\n/// integration test cannot wait a week, and a rule that is only exercised against\n/// a live validator is a rule nobody re-checks.\npub fn withdrawable_at(expires_at: i64) -> i64 {\n    expires_at.saturating_add(UNBONDING_PERIOD)\n}\n\n/// The whole gate, as a pure function over an explicit `now`.\n///\n/// The handler is a one-line wrapper around this. Keeping the decision here —\n/// rather than inline behind `Clock::get()` — is what lets the unit tests below\n/// pin *every* branch, including the one that says yes: a local test validator's\n/// clock cannot be moved forward, so the post-window branch is unreachable from\n/// an integration test and would otherwise ship untested.\n///\n/// The two refusals stay distinct so a client can tell \"too early\" from \"past\n/// the lock, but still inside the unbonding window\".\npub fn ensure_withdrawable(now: i64, expires_at: i64) -> Result<()> {\n    if now < expires_at {\n        return Err(EquxiError::BondNotExpired.into());\n    }\n    if now < withdrawable_at(expires_at) {\n        return Err(EquxiError::BondInUnbondingPeriod.into());\n    }\n    Ok(())\n}"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "A single admin decides everything.",
+   "body": "The admin can slash any active bond for any reason, choose victims and set trust scores. The bond protects counterparties only as far as the admin is honest; production systems put this behind a multisig or a dispute process.",
+   "security": true
+  },
+  {
+   "t": "Partial compensation closes the record.",
+   "body": "`compensate_victim` sets `compensated = true` even when it pays less than the slashed amount. The remainder stays in the vault with no path to another victim through that record."
+  },
+  {
+   "t": "Seeds longer than 32 bytes.",
+   "body": "`register_agent` uses the name as a seed. A name over 32 bytes fails while deriving the address, before the `NameTooLong` check runs, so clients see a seed-length error instead of the named one."
+  },
+  {
+   "t": "Global slash counter.",
+   "body": "Slash records are numbered by `config.total_slashed`, so every slash writes the config account and slashes are serialised."
+  },
+  {
+   "t": "Bond expiry does not deactivate.",
+   "body": "`is_active` stays true after `expires_at`; that is what keeps the bond slashable during unbonding, but clients that show “active” should also show the expiry."
+  }
+ ],
+ "exercise": {
+  "h": "register, bond and hit the unbonding wall",
+  "steps": [
+   "Open [the Equxi console](/dapps/equxi/) on Devnet and connect. Run `register_agent` with name `my-agent` and any `agent_type` the form offers. List **Agent** accounts and copy yours.",
+   "Run `create_bond` with your agent, `amount` 100000000 and `lock_duration` 60.",
+   "Run `withdraw_bond` straight away, then again after 60 seconds.",
+   "Run `execute_slash` against your own agent and bond with reason `test` and amount 1000.",
+   "List **Config** accounts and compare `admin` with the upgrade authority shown on the explorer’s page for program `dkQ8tFAxoGbV28hCddGDU1juoKgzmCaqrsueUN3KnMG`."
+  ],
+  "expect": [
+   "The first withdrawal fails with `BondNotExpired`, the second with `BondInUnbondingPeriod`. Your 0.1 devnet SOL comes back if you withdraw again after seven days.",
+   "`execute_slash` fails with `SlashingAuthorityRequired`.",
+   "The config’s `admin` is the program’s upgrade authority at the time of `initialize`."
+  ],
+  "stretch": "Change `compensate_victim` so a record tracks `amount_compensated` and only becomes fully compensated when it reaches `amount`."
+ },
+ "check": [
+  {
+   "q": "How does Equxi stop a stranger initialising its config first?",
+   "a": "`initialize` requires the program’s `ProgramData` account and checks that its `upgrade_authority_address` is the signer, so only the key that deployed (and can upgrade) the program can create the config."
+  },
+  {
+   "q": "Why does a bond stay locked for seven days after it expires?",
+   "a": "So the admin still has time to slash for misbehaviour near the end of the lock. Without unbonding, an operator could misbehave and withdraw at the moment of expiry."
+  },
+  {
+   "q": "Where do slashed lamports go, and what limits a compensation payment?",
+   "a": "Into the vault PDA `[\"vault\"]`. A payment is capped by the slash record’s amount and by the vault’s available balance (`total_slashed − total_compensated`), and each record can be compensated once."
+  },
+  {
+   "q": "A user registers an agent named with 40 ASCII characters. What error do they see?",
+   "a": "A seed-length error during PDA derivation, because each seed is limited to 32 bytes; the program’s own `NameTooLong` check is never reached."
+  }
+ ]
+}

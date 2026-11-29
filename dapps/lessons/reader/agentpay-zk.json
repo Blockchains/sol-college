@@ -1,0 +1,126 @@
+{
+ "learn": [
+  "Verify a Groth16 zero-knowledge proof on Solana with `groth16-solana` and the alt_bn128 syscalls.",
+  "State precisely what a proof’s public inputs bind, and spot proofs that prove nothing useful.",
+  "Escrow a task payment in a task PDA and release, refund or expire it through a status machine.",
+  "Identify whose interests each instruction protects: requester or provider."
+ ],
+ "prereqs": [
+  "Foundations 1.6 and 1.7.",
+  "Lesson 5.12 or 6.1 for task escrow without proofs.",
+  "Optional: the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on), used in the hands-on."
+ ],
+ "know": "If you have seen a login where the server checks a password hash rather than the password: a zero-knowledge proof generalises that. The prover convinces a verifier that it knows inputs satisfying a circuit, revealing only the public inputs. What it proves depends entirely on what the circuit checks and which values are public.",
+ "concepts": [
+  {
+   "h": "Groth16 on Solana",
+   "body": [
+    "A Groth16 proof is three elliptic-curve points: A and C in G1 (64 bytes each, uncompressed) and B in G2 (128 bytes). Verifying it is a pairing check against a verifying key that was generated from the circuit, plus one point per public input. Solana exposes the BN254 (alt_bn128) addition, multiplication and pairing operations as syscalls, so `groth16-solana` verifies a proof inside one instruction for well under the default compute budget. The verifying keys are compiled into the program as constants in `zk.rs`."
+   ]
+  },
+  {
+   "h": "What these proofs bind",
+   "body": [
+    "The task circuit proves “I know a value whose Poseidon hash equals `expectedHash`”, with `expectedHash` as the only public input. `submit_result_zk` passes the provider’s own `result_hash` as that input. The provider can pick any secret, hash it and prove knowledge of it, so a valid proof says nothing about whether the task was done. A useful circuit would take a commitment chosen by the requester, or check a property of the result.",
+    "The reputation circuit takes `threshold` and `provider_commitment` as public inputs, but the program does not compare `provider_commitment` with the listing’s provider or `threshold` with `min_reputation`, and it stores nothing. Any valid proof for any identity passes."
+   ]
+  },
+  {
+   "h": "The money path",
+   "body": [
+    "`create_task` moves the listing’s price into a task PDA at `[\"task\", requester, task_id]`. The provider moves it to Submitted; the requester then either accepts (provider paid) or disputes (requester refunded in full). An Open task past its deadline can be expired back to the requester by anyone."
+   ]
+  }
+ ],
+ "walk_intro": "Files under `programs/agentpay/src/`.",
+ "walk": [
+  {
+   "h": "The verifier helper",
+   "path": "programs/agentpay/src/zk.rs",
+   "a": 102,
+   "b": 127,
+   "code": "/// Verify a Groth16 proof for the task_verify circuit.\n/// proof_a: 64 bytes (G1 point, already negated and big-endian)\n/// proof_b: 128 bytes (G2 point, big-endian)\n/// proof_c: 64 bytes (G1 point, big-endian)\n/// public_inputs: array of 32-byte big-endian field elements\npub fn verify_task_proof(\n    proof_a: &[u8; 64],\n    proof_b: &[u8; 128],\n    proof_c: &[u8; 64],\n    public_inputs: &[[u8; 32]; 1],\n) -> Result<()> {\n    let mut verifier = Groth16Verifier::new(\n        proof_a,\n        proof_b,\n        proof_c,\n        public_inputs,\n        &TASK_VERIFY_VK,\n    )\n    .map_err(|_| error!(crate::errors::AgentPayError::ZkProofVerificationFailed))?;\n\n    verifier\n        .verify()\n        .map_err(|_| error!(crate::errors::AgentPayError::ZkProofVerificationFailed))?;\n\n    Ok(())\n}"
+  },
+  {
+   "h": "Submitting a result with a proof",
+   "path": "programs/agentpay/src/lib.rs",
+   "a": 236,
+   "b": 270,
+   "after": [
+    "The public input is `result_hash`, supplied by the same provider who generated the proof. Compare the plain `submit_result` just above it: the only difference is the `zk_verified` flag."
+   ],
+   "code": "    pub fn submit_result_zk(\n        ctx: Context<SubmitResult>,\n        proof_a: [u8; 64],\n        proof_b: [u8; 128],\n        proof_c: [u8; 64],\n        result_hash: [u8; 32],\n    ) -> Result<()> {\n        let task = &mut ctx.accounts.task_request;\n        let now = Clock::get()?.unix_timestamp;\n\n        require!(\n            task.provider == ctx.accounts.provider.key(),\n            AgentPayError::UnauthorizedProvider\n        );\n        require!(\n            task.status == TaskStatus::Open,\n            AgentPayError::InvalidTaskStatus\n        );\n        require!(now <= task.deadline, AgentPayError::DeadlinePassed);\n\n        // Verify the Groth16 proof on-chain\n        // Public input: the Poseidon hash of the result\n        zk::verify_task_proof(&proof_a, &proof_b, &proof_c, &[result_hash])?;\n\n        task.result_hash = result_hash;\n        task.status = TaskStatus::Submitted;\n        task.zk_verified = true;\n\n        msg!(\n            \"ZK-verified result submitted for task by provider {}\",\n            task.provider\n        );\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Reputation proof, verified and forgotten",
+   "path": "programs/agentpay/src/lib.rs",
+   "a": 275,
+   "b": 297,
+   "code": "    pub fn verify_reputation(\n        ctx: Context<VerifyReputation>,\n        proof_a: [u8; 64],\n        proof_b: [u8; 128],\n        proof_c: [u8; 64],\n        threshold: [u8; 32],\n        provider_commitment: [u8; 32],\n    ) -> Result<()> {\n        let listing = &ctx.accounts.service_listing;\n\n        require!(listing.is_active, AgentPayError::ServiceNotActive);\n\n        // Verify the Groth16 reputation proof\n        // Public inputs: [threshold, providerCommitment]\n        zk::verify_reputation_proof(&proof_a, &proof_b, &proof_c, &[threshold, provider_commitment])?;\n\n        msg!(\n            \"Reputation verified for service {} (threshold met)\",\n            ctx.accounts.service_listing.key()\n        );\n\n        Ok(())\n    }"
+  },
+  {
+   "h": "Dispute refunds everything",
+   "path": "programs/agentpay/src/lib.rs",
+   "a": 168,
+   "b": 197,
+   "code": "    pub fn dispute_task(ctx: Context<DisputeTask>) -> Result<()> {\n        let task = &mut ctx.accounts.task_request;\n\n        require!(\n            task.requester == ctx.accounts.requester.key(),\n            AgentPayError::UnauthorizedRequester\n        );\n        require!(\n            task.status == TaskStatus::Submitted,\n            AgentPayError::InvalidTaskStatus\n        );\n\n        let amount = task.amount_lamports;\n        task.status = TaskStatus::Disputed;\n\n        // Refund lamports from task PDA back to requester\n        let task_account_info = task.to_account_info();\n        let requester_account_info = ctx.accounts.requester.to_account_info();\n\n        **task_account_info.try_borrow_mut_lamports()? -= amount;\n        **requester_account_info.try_borrow_mut_lamports()? += amount;\n\n        msg!(\n            \"Task disputed: {} lamports refunded to requester {}\",\n            amount,\n            task.requester\n        );\n\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Self-chosen public inputs.",
+   "body": "A proof is only as meaningful as the binding of its public inputs. When the prover picks the public input, as with `result_hash` here, a valid proof shows only that the prover knows a preimage of its own hash.",
+   "security": true
+  },
+  {
+   "t": "Verify, then use the result.",
+   "body": "`verify_reputation` checks a proof but neither ties it to the listing’s provider nor records the outcome, and `min_reputation` is never enforced (`ReputationTooLow` is never returned).",
+   "security": true
+  },
+  {
+   "t": "Free work through disputes.",
+   "body": "`dispute_task` refunds the requester in full after the provider has submitted, with no arbiter. A requester can collect results and dispute every task.",
+   "security": true
+  },
+  {
+   "t": "Submitted tasks can stall forever.",
+   "body": "There is no deadline on accepting or disputing. A requester who walks away leaves the payment locked in the task account."
+  },
+  {
+   "t": "Byte order.",
+   "body": "`groth16-solana` expects big-endian field elements and a negated `proof_a`. snarkjs outputs decimal strings; convert carefully or every proof fails with `ZkProofVerificationFailed`."
+  }
+ ],
+ "exercise": {
+  "h": "list a service and run a task to dispute",
+  "steps": [
+   "Open [the AgentPay ZK console](/dapps/agentpay-zk/) on Devnet and run `register_service` with a 16-number `service_id`, a 128-number `description` (zeros are fine), `price_lamports` 2000000 and `min_reputation` 0. List **ServiceListing** accounts to find it.",
+   "The task instructions derive their accounts from their own fields, so use the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) with slug `agentpay-zk` and program `74f7jS17uG1Lyh6Bov17kNnMCx48wKa4TKe9a52a2r7L`. From the file wallet (as provider) register a service, then as the same wallet call `createTask(taskId, description, deadline)` with `accountsPartial({ serviceListing })`.",
+   "Call `submitResult(hash).accountsPartial({ taskRequest })`, then `submitResultZk` with all-zero `proof_a`, `proof_b`, `proof_c` and catch the error on a second task.",
+   "Call `disputeTask().accountsPartial({ taskRequest })` on the submitted task and compare balances before and after."
+  ],
+  "expect": [
+   "The zero proof fails with `ZkProofVerificationFailed`.",
+   "The dispute returns the full 0.002 SOL to the requester even though a result was submitted; the task shows `status` disputed."
+  ],
+  "stretch": "Design a task circuit whose public input is a commitment the requester stores in `create_task`, and say which check `submit_result_zk` would add."
+ },
+ "check": [
+  {
+   "q": "What does a valid proof in `submit_result_zk` actually demonstrate?",
+   "a": "That the provider knows some value whose Poseidon hash equals the `result_hash` it supplied. Since the provider chose that hash, it proves nothing about the task."
+  },
+  {
+   "q": "Why can Solana verify Groth16 proofs cheaply?",
+   "a": "The runtime provides alt_bn128 (BN254) point addition, scalar multiplication and pairing as syscalls, so the pairing check runs natively rather than in BPF code."
+  },
+  {
+   "q": "Name two checks `verify_reputation` is missing.",
+   "a": "Binding `provider_commitment` to the listing’s provider (or the signer), and comparing `threshold` with `min_reputation`. It also stores no result, so nothing later can rely on it."
+  },
+  {
+   "q": "A requester disputes every submitted task. What happens to providers?",
+   "a": "They are never paid: `dispute_task` refunds the requester in full with no arbiter or evidence."
+  }
+ ]
+}

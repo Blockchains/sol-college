@@ -1,0 +1,134 @@
+{
+ "learn": [
+  "Build an agent identity at `[\"agent\", owner]` with paid verification, linked wallets and a separable authority.",
+  "Implement stake with a cooldown, an emergency exit penalty and admin slashing by moving lamports directly.",
+  "Find flag-clearing paths that undo a penalty.",
+  "See why reputation without one-review-per-reviewer is trivially inflated."
+ ],
+ "prereqs": [
+  "Foundations 1.4 (PDAs).",
+  "Lesson 5.7 (Agent Reputation) and Lesson 5.5 (Nomad Passport) for related identity designs.",
+  "The script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on): most SAID instructions derive `agent_identity` from its own `owner` field."
+ ],
+ "know": "SAID resembles an account system with a paid “verified” badge, linked devices, a security deposit you can withdraw after a notice period, and public reviews. Each piece is easy; the interesting part is how they interact, for example whether topping up the deposit can erase a penalty.",
+ "concepts": [
+  {
+   "h": "Identity, authority and links",
+   "body": [
+    "`register_agent` creates the identity PDA at `[\"agent\", owner]`; its `authority` starts as the owner and is the key that signs updates. `link_wallet` records `[\"wallet\", new_wallet]` and requires both the authority and the new wallet to sign, and `transfer_authority` lets a linked wallet take over, so a lost hot key can be replaced without changing the identity’s address."
+   ]
+  },
+  {
+   "h": "Verification tiers",
+   "body": [
+    "`get_verified` charges 0.01 SOL into the `[\"treasury\"]` PDA and sets `is_verified`; `sponsor_verify` lets the treasury authority do it free. Staking at least 0.1 SOL into `[\"stake\", identity]` raises the tier. Verification therefore means “paid” or “sponsored”, not “checked”."
+   ]
+  },
+  {
+   "h": "Stake lifecycle",
+   "body": [
+    "`request_unstake` starts a 7-day cooldown, `complete_unstake` pays out after it, `cancel_unstake` stops it, and `emergency_unstake` pays out immediately minus 10% to the treasury. `slash_agent` (treasury authority only) moves a share of the stake to the treasury and sets `is_slashed`, which blocks `request_unstake`. Lamports move by editing balances directly, which is allowed because the program owns both PDAs."
+   ]
+  }
+ ],
+ "walk_intro": "Everything is in `programs/said/src/lib.rs`.",
+ "walk": [
+  {
+   "h": "Verification is a payment",
+   "path": "programs/said/src/lib.rs",
+   "a": 74,
+   "b": 89,
+   "code": "    pub fn get_verified(ctx: Context<GetVerified>) -> Result<()> {\n        system_program::transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                system_program::Transfer { from: ctx.accounts.authority.to_account_info(), to: ctx.accounts.treasury.to_account_info() },\n            ),\n            VERIFICATION_FEE,\n        )?;\n        let treasury = &mut ctx.accounts.treasury;\n        treasury.total_collected += VERIFICATION_FEE;\n        let agent = &mut ctx.accounts.agent_identity;\n        agent.is_verified = true;\n        agent.verified_at = Some(Clock::get()?.unix_timestamp);\n        emit!(AgentVerified { agent_id: agent.key(), fee_paid: VERIFICATION_FEE });\n        Ok(())\n    }"
+  },
+  {
+   "h": "Cooldown and payout",
+   "path": "programs/said/src/lib.rs",
+   "a": 298,
+   "b": 325,
+   "code": "    pub fn request_unstake(ctx: Context<RequestUnstake>) -> Result<()> {\n        require!(ctx.accounts.authority.key() == ctx.accounts.agent_identity.authority, SaidError::Unauthorized);\n        let stake = &mut ctx.accounts.agent_stake;\n        require!(stake.amount > 0, SaidError::NoActiveStake);\n        require!(stake.cooldown_until.is_none(), SaidError::AlreadyUnstaking);\n        require!(!stake.is_slashed, SaidError::StakeSlashed);\n        let now = Clock::get()?.unix_timestamp;\n        stake.cooldown_until = Some(now + UNSTAKE_COOLDOWN_SECS);\n        emit!(UnstakeRequested { agent_id: stake.agent_id, available_at: stake.cooldown_until.unwrap() });\n        Ok(())\n    }\n\n    pub fn complete_unstake(ctx: Context<CompleteUnstake>) -> Result<()> {\n        require!(ctx.accounts.authority.key() == ctx.accounts.agent_identity.authority, SaidError::Unauthorized);\n        let now = Clock::get()?.unix_timestamp;\n        let amount = ctx.accounts.agent_stake.amount;\n        require!(amount > 0, SaidError::NoActiveStake);\n        require!(ctx.accounts.agent_stake.cooldown_until.is_some(), SaidError::UnstakeNotRequested);\n        require!(now >= ctx.accounts.agent_stake.cooldown_until.unwrap(), SaidError::CooldownNotComplete);\n        **ctx.accounts.agent_stake.to_account_info().try_borrow_mut_lamports()? -= amount;\n        **ctx.accounts.authority.to_account_info().try_borrow_mut_lamports()? += amount;\n        let stake = &mut ctx.accounts.agent_stake;\n        stake.amount = 0;\n        stake.cooldown_until = None;\n        let agent = &mut ctx.accounts.agent_identity;\n        agent.verification_tier = 1;\n        agent.stake_amount = 0;\n        agent.staked_at = None;"
+  },
+  {
+   "h": "Slashing",
+   "path": "programs/said/src/lib.rs",
+   "a": 361,
+   "b": 380,
+   "code": "    pub fn slash_agent(ctx: Context<SlashAgent>, severity_bps: u16) -> Result<()> {\n        require!(ctx.accounts.admin.key() == TREASURY_AUTHORITY, SaidError::UnauthorizedAuthority);\n        require!(severity_bps <= 10_000, SaidError::InvalidSeverity);\n        let cur_amount = ctx.accounts.agent_stake.amount;\n        require!(cur_amount > 0, SaidError::NoActiveStake);\n        let slash_amount = (cur_amount as u128 * severity_bps as u128 / 10_000) as u64;\n        require!(slash_amount > 0, SaidError::NothingToSlash);\n        **ctx.accounts.agent_stake.to_account_info().try_borrow_mut_lamports()? -= slash_amount;\n        **ctx.accounts.treasury.to_account_info().try_borrow_mut_lamports()? += slash_amount;\n        let remaining = cur_amount.saturating_sub(slash_amount);\n        let stake = &mut ctx.accounts.agent_stake;\n        stake.amount = remaining;\n        stake.is_slashed = true;\n        let agent = &mut ctx.accounts.agent_identity;\n        agent.slash_count = agent.slash_count.saturating_add(1);\n        agent.last_slashed_at = Some(Clock::get()?.unix_timestamp);\n        if remaining == 0 {\n            agent.is_verified = false;\n            agent.verification_tier = 0;\n            agent.stake_amount = 0;"
+  },
+  {
+   "h": "Topping up clears the slash flag",
+   "path": "programs/said/src/lib.rs",
+   "a": 273,
+   "b": 289,
+   "after": [
+    "A slashed agent can add a single lamport, which resets `is_slashed`, then request an unstake and leave with the rest after seven days."
+   ],
+   "code": "    pub fn add_stake(ctx: Context<AddStake>, additional_lamports: u64) -> Result<()> {\n        require!(additional_lamports > 0, SaidError::StakeTooLow);\n        require!(ctx.accounts.authority.key() == ctx.accounts.agent_identity.authority, SaidError::Unauthorized);\n        require!(ctx.accounts.agent_stake.amount > 0, SaidError::NoActiveStake);\n        require!(ctx.accounts.agent_stake.cooldown_until.is_none(), SaidError::AlreadyUnstaking);\n\n        system_program::transfer(\n            CpiContext::new(\n                ctx.accounts.system_program.to_account_info(),\n                system_program::Transfer { from: ctx.accounts.authority.to_account_info(), to: ctx.accounts.agent_stake.to_account_info() },\n            ),\n            additional_lamports,\n        )?;\n\n        let stake = &mut ctx.accounts.agent_stake;\n        stake.amount = stake.amount.saturating_add(additional_lamports);\n        if stake.is_slashed { stake.is_slashed = false; }"
+  },
+  {
+   "h": "Feedback without a per-reviewer record",
+   "path": "programs/said/src/lib.rs",
+   "a": 210,
+   "b": 224,
+   "code": "    pub fn submit_feedback(ctx: Context<SubmitFeedback>, positive: bool, context: String) -> Result<()> {\n        require!(ctx.accounts.reviewer.key() != ctx.accounts.agent_identity.owner && ctx.accounts.reviewer.key() != ctx.accounts.agent_identity.authority, SaidError::CannotReviewSelf);\n        require!(context.len() <= 500, SaidError::ContextTooLong);\n        let reputation = &mut ctx.accounts.agent_reputation;\n        if reputation.total_interactions == 0 {\n            reputation.agent_id = ctx.accounts.agent_identity.key();\n            reputation.bump = ctx.bumps.agent_reputation;\n        }\n        reputation.total_interactions += 1;\n        if positive { reputation.positive_feedback += 1; } else { reputation.negative_feedback += 1; }\n        reputation.reputation_score = ((reputation.positive_feedback as u128 * 10000) / reputation.total_interactions as u128).min(10000) as u16;\n        reputation.last_updated = Clock::get()?.unix_timestamp;\n        emit!(FeedbackSubmitted { agent_id: reputation.agent_id, from: ctx.accounts.reviewer.key(), positive, context, new_score: reputation.reputation_score });\n        Ok(())\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Unlimited feedback per reviewer.",
+   "body": "`submit_feedback` only excludes the owner and authority. Any other wallet can submit positive feedback as often as it likes, so the score is the opinion of whoever pays fees. Create a `[\"review\", identity, reviewer]` account per reviewer, or tie reviews to completed, paid jobs.",
+   "security": true
+  },
+  {
+   "t": "Penalties undone by another instruction.",
+   "body": "`add_stake` clears `is_slashed`. When a flag blocks an action, every instruction that writes the flag must be audited together.",
+   "security": true
+  },
+  {
+   "t": "“Verified” is a fee.",
+   "body": "Clients showing a verified badge should explain that it means 0.01 SOL was paid, or rely on `sponsor_verify` and a published review process.",
+   "security": true
+  },
+  {
+   "t": "Linked wallets can take over.",
+   "body": "`transfer_authority` accepts any linked wallet that signs. Link only keys you control, and unlink old devices."
+  },
+  {
+   "t": "Direct lamport edits must keep rent.",
+   "body": "`complete_unstake` withdraws only `amount`, leaving the stake account’s rent-exempt balance in place. Withdrawing everything would leave an account the runtime rejects unless it is closed."
+  }
+ ],
+ "exercise": {
+  "h": "inflate a reputation score",
+  "steps": [
+   "Open [the SAID console](/dapps/said/) on Devnet and run `register_agent` with an `https://` metadata URI. List **AgentIdentity** accounts and find yours: `isVerified` false.",
+   "Using the script recipe from [Lesson 5.5](/lessons/nomad-passport/#hands-on) (slug `said`, program `5re2Wa2euhoBhqiKQMyqZp1JVnq8zAFuZYqrbZLcmEK8`), call `submitFeedback(true, 'great')` three times from a second file wallet, passing your identity PDA.",
+   "Fetch your **AgentReputation** account.",
+   "Call `submitFeedback(true, 'self')` from your own (owner) wallet.",
+   "Optionally call `getVerified()` from the owner wallet and fetch the identity again."
+  ],
+  "expect": [
+   "After three reviews from one wallet, `totalInteractions` is 3 and `reputationScore` is 10000 (100%).",
+   "The owner’s own feedback is rejected with SAID’s self-review error.",
+   "After `getVerified`, `isVerified` is true and the treasury balance rose by 0.01 SOL."
+  ],
+  "stretch": "Design the account and constraint that would allow each reviewer one review per identity, and decide whether a reviewer should be able to change it."
+ },
+ "check": [
+  {
+   "q": "What does `is_verified` prove about an agent in SAID?",
+   "a": "That someone paid the 0.01 SOL fee from its authority, or that the treasury authority sponsored it. It says nothing about the agent’s behaviour."
+  },
+  {
+   "q": "How can a slashed agent get round the unstake block?",
+   "a": "Call `add_stake` with any positive amount: it resets `is_slashed` to false, after which `request_unstake` is allowed."
+  },
+  {
+   "q": "Why can one wallet set an agent’s score to 100%?",
+   "a": "Feedback is not recorded per reviewer, so the same wallet can submit unlimited positive reviews; the score is simply positive / total."
+  },
+  {
+   "q": "Why can SAID change stake balances with `try_borrow_mut_lamports` instead of a System Program transfer?",
+   "a": "The stake and treasury PDAs are owned by the SAID program, and a program may debit accounts it owns and credit any account directly."
+  }
+ ]
+}
