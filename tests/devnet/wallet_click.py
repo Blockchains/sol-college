@@ -153,9 +153,11 @@ def run(pg):
         pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 3000)
         log(step='connected', price=pg.get_by_test_id('price').inner_text(), reward=pg.get_by_test_id('reward-rate').inner_text(), connected=ADDR[:4] in body(pg))
         def act(label, target):
-            n = len(SENT); (pg.get_by_role('button', name=target) if isinstance(target, (str, re.Pattern)) else target).click(); st = ''
+            stx = lambda: pg.get_by_test_id('status').inner_text() if pg.get_by_test_id('status').count() else ''
+            n = len(SENT); prev = stx(); (pg.get_by_role('button', name=target) if isinstance(target, (str, re.Pattern)) else target).click(); st = ''
             for _ in range(60):
-                pump(pg, 1000); st = pg.get_by_test_id('status').inner_text() if pg.get_by_test_id('status').count() else ''
+                pump(pg, 1000); st = stx()
+                if st == prev: continue  # wait for this click's own status, not the previous action's
                 if 'confirmed' in st.split(' · ')[0] or 'failed' in st or 'Enter ' in st or 'no liquidity' in st: break
             sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html()) if pg.get_by_test_id('status').count() else []
             log(step=label, status=st[:300], sig=sigs[0] if sigs and 'confirmed' in st else None, sent=sigs_new(n)); pump(pg, 3000)

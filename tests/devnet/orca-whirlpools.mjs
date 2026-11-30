@@ -1,4 +1,4 @@
-// Devnet end-to-end flow for orca-whirlpools (copy of https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/scripts/solcollege-devnet/bootstrap.mjs).
+// Devnet end-to-end flow for orca-whirlpools (copy of https://github.com/Blockchains/whirlpools/blob/de876f3724e34bde0b932eeee1ad9bc1723cc2b6/scripts/solcollege-devnet/bootstrap.mjs).
 // Usage: from the fork's scripts/solcollege-devnet/ (npm install), node orca-whirlpools.mjs [bootstrap|all|negative]. Never prints keys.
 // Sol.College: bootstrap the Sol.College Devnet Whirlpools deployment, then run the proof flow.
 // Idempotent: state.json holds public addresses only. Keys are read from local files and never printed.
