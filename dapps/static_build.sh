@@ -111,6 +111,8 @@ P
      npm ci --no-audit --no-fund --legacy-peer-deps >/dev/null
      NEXT_PUBLIC_PROGRAM_ID=ERvcD84tLcdeYgb4RM7WhJLBFDmous4D6uk32GSEnjPG NEXT_PUBLIC_CLUSTER=devnet npx next build
      cp -r out/. "$out/";;
+  orca-whirlpools) # fork's own Next.js example copied to examples/ts-sdk/solcollege-devnet, pointed at the devnet deployment (see dapps/deployed/orca-whirlpools.json); static export
+     cd "$src/examples/ts-sdk/solcollege-devnet" && npm install --no-audit --no-fund >/dev/null && BASE_PATH=/dapps/$slug npx next build && cp -r out/. "$out/";;
   *) echo "no static recipe for $slug"; exit 2;;
 esac
 du -sh "$out"

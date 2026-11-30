@@ -1,0 +1,84 @@
+{
+ "slug": "orca-whirlpools",
+ "cluster": "devnet",
+ "program": "whirlpool",
+ "idl": null,
+ "devnet": "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB",
+ "programs": {
+  "whirlpool": "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB"
+ },
+ "steps": [
+  {
+   "cmd": "cargo-build-sbf --features solcollege-devnet (Agave 2.3.13, platform-tools v1.48)",
+   "exit": 0,
+   "tail": [
+    "whirlpool.so 1677352 bytes sha256 cc58d486c549508e0632cdc4ceed465188fe57d7a30520194b642a7a901a9d72"
+   ]
+  },
+  {
+   "cmd": "solana program deploy whirlpool.so --program-id <whirlpool-keypair> --max-len 2000000 -u devnet",
+   "exit": 0,
+   "tail": [
+    "Program Id: WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB",
+    "Signature: 4T6Qpswadk6jpe5hXZ5FLhe2uCcFce6yDTAgfu2zbnWNmAKJR4gXPdLF4fZVhUDdRtNBiWv5c2UozsorKXxH5VGv"
+   ]
+  }
+ ],
+ "accounts": {
+  "config": "31V55P1icQKF9XrtxKGJ9PPvkVYvrdmf1pe1ooswMkHE",
+  "fee_tier_64": "2mRWasK2KwdDQQswUZ667GAubhJzovmRchzq5d7PYzLp",
+  "scusdc_mint": "8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb",
+  "pool_sol_scusdc_64": "7FsZHheBiTa8ByJDrAw2X7QhpUvCisVbuoKFAezHzQsJ",
+  "seed_position_mint": "8r3qxJGdGvyY77kb4puCzwgiKSDCeWDNzLkuKGediqcP",
+  "program_data": "D1mqBqAGCiVMmcEFzHTrhCBttCpjLxwAZaAEFaJ7G1V9",
+  "upgrade_authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+ },
+ "sigs": [
+  {
+   "label": "Deploy whirlpool.so (1,677,352 bytes, sha256 cc58d486…) as an upgradeable program",
+   "sig": "4T6Qpswadk6jpe5hXZ5FLhe2uCcFce6yDTAgfu2zbnWNmAKJR4gXPdLF4fZVhUDdRtNBiWv5c2UozsorKXxH5VGv"
+  },
+  {
+   "label": "initialize_config by the deployment admin BP1uw… (config 31V55P1i…)",
+   "sig": "dtkYgHe7MVqTm8bJPz53iAUkWz2zMd5H1BkS9bEsubhevUBZKGrQrSVBMrXoAQHfhQ52ptyqAdbk5Et1CEHycx9"
+  },
+  {
+   "label": "initialize_fee_tier: tick spacing 64, fee 0.30%",
+   "sig": "3DBXeh2tfLyfunTJKksxXsJWUwJLeP9Cao7yF5Z8f7mFTMRAQTbjNYgaa9WpiPDbD1GwWkQrkPPDmqb17oH76f1E"
+  },
+  {
+   "label": "Create the scUSDC practice mint (6 decimals) and mint 100,000,000 scUSDC to the admin",
+   "sig": "5TbarSburXdWYJzxCptWPVUvgmoABkYXS5ZFUkkDXeFug5NavuNjFPyfBG27A5KHWiByLpGaPv4cttzVcrEU9kmw"
+  },
+  {
+   "label": "initialize_pool_v2 + tick arrays: SOL/scUSDC at 150 scUSDC per SOL (pool 7FsZHheB…)",
+   "sig": "4UW96Vo56PL4MMiTDaKbYhXHMResPwpS9kWAAddkzsdMSmKZPRypXTadFGP1oiHUyVjmGQzT1yvc3GjKLbZq24o1"
+  },
+  {
+   "label": "Seed liquidity: open_position + increase_liquidity, 100–225 scUSDC/SOL, ≈50 SOL + 7,500 scUSDC",
+   "sig": "38w6Hx38ea7cDtfLYq9fK4CEa98EiRHuinF8PSAwPu1XaNrh1yUNvh5JXw74eLai9iBQAJcGp9veLUePZUYV2due"
+  },
+  {
+   "label": "Practice identity student-1 swaps 0.5 SOL → 74.638286 scUSDC (quote min 73.891903)",
+   "sig": "41ToJFKmty5o24tKdove7juyfkdeBztV28hqqXzdvwGZmoRVJP46hT2zdFRbQZkvf8Wr4yZ3Z9j7gctvq63uGHHP"
+  },
+  {
+   "label": "student-1 swaps 30 scUSDC → 0.199984352 SOL",
+   "sig": "2H6ivjVv4eWPg1aPHRUtpLoGT6SQY9WX2XbTFAArzTJhDiXzxndcsFPf69mxRm6BxpG75xRdLR1JULLv8zwCuEDj"
+  },
+  {
+   "label": "student-1 opens its own position 130–175 scUSDC/SOL",
+   "sig": "3zEjK31rRWfBy3MV8BrGmh1jRzaCbkJzbZ9zfA1hXHnPv1d9P2AP3bHwDFD1oybzCRkRfUYGr73eKimog5PAKDjo"
+  },
+  {
+   "label": "Admin swaps 2 SOL through the student's range",
+   "sig": "52yRm5X8LrLkQtfW4L9zTqTBxmuWvjdeGtoWg1ozFZR8bbm1wCJTqhgskfDCoX9qYLXDvH64Ksq6znFuakVuEGbr"
+  },
+  {
+   "label": "student-1 harvests 41,300 lamports of fees (update_fees_and_rewards + collect_fees_v2)",
+   "sig": "2Qry9AP9NtvyKL3FHCty13G53pLPHhXqtky1sQJoDMLisK3rWo3KeHwoDrAToMG8Le1uJNSxLG6Yuwqs7PQFLaaw"
+  }
+ ],
+ "verified": "2026-11-30",
+ "mainnet": null
+}

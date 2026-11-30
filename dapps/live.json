@@ -6353,5 +6353,116 @@
     "limits": "Design limits: the authority both makes and grades its own predictions, so the accuracy score is self-reported; outcomes in the lab were set by hand, not from data. The off-chain AI agent in the repository was not run. Source unchanged apart from declare_id. The official program id was not reused.",
     "functional": "full",
     "functional_evidence": "initialize oracle 2pbg1mCN\u2026; create_prediction 1 4VgtE64a\u2026; create_prediction 2 Gx1jeT8y\u2026; resolve_prediction 1 correct 3yPvEUGJ\u2026; resolve_prediction 2 wrong 25uzhP7p\u2026; transfer_authority 64w1pBrs\u2026; transfer_authority back 66v1n2gE\u2026. Confidence 101 was rejected (InvalidConfidence). A 0-hour deadline was rejected (InvalidDeadline). create_prediction by a stranger was rejected (ConstraintHasOne). Resolving before the deadline was rejected (DeadlineNotReached). transfer_authority by a stranger was rejected (ConstraintHasOne). resolve_prediction by a stranger was rejected (ConstraintHasOne). Resolving with a mismatched id was rejected (ConstraintSeeds). Resolving twice was rejected (AlreadyResolved)."
+  },
+  {
+    "slug": "orca-whirlpools",
+    "name": "Orca Whirlpools: concentrated-liquidity AMM (orca-so/whirlpools)",
+    "lesson": "/explore/orca-whirlpools/",
+    "app": "/dapps/orca-whirlpools/",
+    "fork": "https://github.com/Blockchains/whirlpools",
+    "commit": "a32c8134e90061a4604e5c211e18994103da89d4",
+    "program": "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB",
+    "programs": [
+      [
+        "whirlpool",
+        "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB"
+      ]
+    ],
+    "app_kind": "The fork's own Next.js example (examples/ts-sdk/next), copied to examples/ts-sdk/solcollege-devnet and pointed at this deployment with WhirlpoolDeployment.custom(program, config); static export. Added: pool stats, swap in both directions with an amount field, open a \u00b110% position, list positions and harvest fees. Program logic unchanged; one off-by-default Cargo feature (solcollege-devnet) swaps in this deployment's program id and admin key.",
+    "learn": "A Whirlpool is a PDA [\"whirlpool\", config, mint_a, mint_b, tick_spacing] that stores price as sqrt_price in Q64.64 and the liquidity active at the current tick. Liquidity providers mint a position NFT covering a tick range; swaps walk the price across initialized ticks in tick arrays, applying the 0.30% fee per step and accruing it to fee_growth_global, which positions read back as owed fees.",
+    "source": [
+      [
+        "programs/whirlpool/src/instructions/v2/initialize_pool.rs L31-L41 (pool PDA seeds)",
+        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/instructions/v2/initialize_pool.rs#L31-L41"
+      ],
+      [
+        "programs/whirlpool/src/manager/swap_manager.rs L95-L190 (swap loop: compute_swap per tick step, cross initialized ticks)",
+        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/manager/swap_manager.rs#L95-L190"
+      ],
+      [
+        "programs/whirlpool/src/instructions/v2/swap.rs L136-L148 (slippage threshold check)",
+        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/instructions/v2/swap.rs#L136-L148"
+      ],
+      [
+        "programs/whirlpool/src/auth/admin.rs L21-L27 (Sol.College admin, solcollege-devnet feature)",
+        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/auth/admin.rs#L21-L27"
+      ]
+    ],
+    "flow": "tests/devnet/orca-whirlpools.mjs",
+    "log": "tests/devnet/logs/orca-whirlpools-2026-11-30.jsonl",
+    "browser_flow": "tests/devnet/wallet_click.py (app: orca)",
+    "browser_log": "tests/devnet/logs/ui-clicks-orca-whirlpools-2026-11-30.jsonl",
+    "verified": "2026-11-30",
+    "steps": [
+      [
+        "Deploy whirlpool.so (1,677,352 bytes, sha256 cc58d486\u2026) as an upgradeable program",
+        "4T6Qpswadk6jpe5hXZ5FLhe2uCcFce6yDTAgfu2zbnWNmAKJR4gXPdLF4fZVhUDdRtNBiWv5c2UozsorKXxH5VGv"
+      ],
+      [
+        "initialize_config by the deployment admin BP1uw\u2026 (config 31V55P1i\u2026)",
+        "dtkYgHe7MVqTm8bJPz53iAUkWz2zMd5H1BkS9bEsubhevUBZKGrQrSVBMrXoAQHfhQ52ptyqAdbk5Et1CEHycx9"
+      ],
+      [
+        "initialize_fee_tier: tick spacing 64, fee 0.30%",
+        "3DBXeh2tfLyfunTJKksxXsJWUwJLeP9Cao7yF5Z8f7mFTMRAQTbjNYgaa9WpiPDbD1GwWkQrkPPDmqb17oH76f1E"
+      ],
+      [
+        "Create the scUSDC practice mint (6 decimals) and mint 100,000,000 scUSDC to the admin",
+        "5TbarSburXdWYJzxCptWPVUvgmoABkYXS5ZFUkkDXeFug5NavuNjFPyfBG27A5KHWiByLpGaPv4cttzVcrEU9kmw"
+      ],
+      [
+        "initialize_pool_v2 + tick arrays: SOL/scUSDC at 150 scUSDC per SOL (pool 7FsZHheB\u2026)",
+        "4UW96Vo56PL4MMiTDaKbYhXHMResPwpS9kWAAddkzsdMSmKZPRypXTadFGP1oiHUyVjmGQzT1yvc3GjKLbZq24o1"
+      ],
+      [
+        "Seed liquidity: open_position + increase_liquidity, 100\u2013225 scUSDC/SOL, \u224850 SOL + 7,500 scUSDC",
+        "38w6Hx38ea7cDtfLYq9fK4CEa98EiRHuinF8PSAwPu1XaNrh1yUNvh5JXw74eLai9iBQAJcGp9veLUePZUYV2due"
+      ],
+      [
+        "Practice identity student-1 swaps 0.5 SOL \u2192 74.638286 scUSDC (quote min 73.891903)",
+        "41ToJFKmty5o24tKdove7juyfkdeBztV28hqqXzdvwGZmoRVJP46hT2zdFRbQZkvf8Wr4yZ3Z9j7gctvq63uGHHP"
+      ],
+      [
+        "student-1 swaps 30 scUSDC \u2192 0.199984352 SOL",
+        "2H6ivjVv4eWPg1aPHRUtpLoGT6SQY9WX2XbTFAArzTJhDiXzxndcsFPf69mxRm6BxpG75xRdLR1JULLv8zwCuEDj"
+      ],
+      [
+        "student-1 opens its own position 130\u2013175 scUSDC/SOL",
+        "3zEjK31rRWfBy3MV8BrGmh1jRzaCbkJzbZ9zfA1hXHnPv1d9P2AP3bHwDFD1oybzCRkRfUYGr73eKimog5PAKDjo"
+      ],
+      [
+        "Admin swaps 2 SOL through the student's range",
+        "52yRm5X8LrLkQtfW4L9zTqTBxmuWvjdeGtoWg1ozFZR8bbm1wCJTqhgskfDCoX9qYLXDvH64Ksq6znFuakVuEGbr"
+      ],
+      [
+        "student-1 harvests 41,300 lamports of fees (update_fees_and_rewards + collect_fees_v2)",
+        "2Qry9AP9NtvyKL3FHCty13G53pLPHhXqtky1sQJoDMLisK3rWo3KeHwoDrAToMG8Le1uJNSxLG6Yuwqs7PQFLaaw"
+      ],
+      [
+        "Hosted app, injected test wallet 2Jtxn5\u2026: Swap 0.05 SOL \u2192 scUSDC",
+        "2SSN9hHGruAZtDzj6rhTtKMz51RXmdrBjVRFw1KzsXCAjCotaz8G3rGKBkN1GCu7pFCgPceg69XXuphPviQQTPQS"
+      ],
+      [
+        "Hosted app: Swap 2 scUSDC \u2192 SOL",
+        "2biSRiV1NDGKNxG77MPKmPFb1EyuaG8iD3TNK4ztXVB5GUe3hbvBcPShSmENfUc6fVB7joeMFhba6C6DYqWPChb2"
+      ],
+      [
+        "Hosted app: Open position \u00b110% with 0.02 SOL (position listed with ticks \u221220224\u2026\u221218176)",
+        "bqivf6JWKhh3fmNxNQtJfzfHW9cvf2dHmBZD2K43a8csGMrq5aBZiJ3SmxojrETq3a81b5pg3R719zuJBryH3YZ"
+      ],
+      [
+        "Hosted app: Harvest fees on that position",
+        "5KSYyNz31X4YT4Sa7Y8fR3hUYhFqink6j3ENoND6yMDJYR5fhsdcXv8VrdJtbSpSaKNXSkvRXgzyj5e7uAo3BjsP"
+      ]
+    ],
+    "negative": [
+      "initialize_config signed by a non-admin wallet (intruder-1) is rejected on-chain: ConstraintRaw 2003 on account funder (is_admin_key) (Jmr5n5JW8w2AK8PhZKavMpxEyMuuZP7NpdNmTfsa3rFDdLWYkL3wgU1Nx9hZWwdPcWUR7moNaQku168vaWbnAjx)",
+      "swap_v2 with other_amount_threshold set to 2\u00d7 the honest quote is rejected on-chain: AmountOutBelowMinimum 6036 / 0x1794 (47UFUV4Wey8ghuGY6f2Ss4UyMFcg9GFo3UHnTwG89xVKaRPzfvbGHz7TDMxPcvK28iH7HtEedcU5QgV5QGDEPUdT)",
+      "UI: swap amount 0 is refused client-side ('Enter an amount greater than 0'); nothing is sent"
+    ],
+    "ui_check": "Driven in headless Chromium with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py orca, log tests/devnet/logs/ui-clicks-orca-whirlpools-2026-11-30.jsonl): connected, read price 147.5197, swapped both ways, opened a \u00b110% position, saw it listed under Your positions, harvested its fees; every action showed 'confirmed' with its signature.",
+    "limits": "Token-2022 pools, rewards (initialize_reward / set_reward_emissions), adaptive-fee tiers, position bundles, lock_position and two-hop swaps exist in the program but are not exercised here. The upstream TypeScript integration suite (LiteSVM) was not run; the program's 691 Rust unit tests pass at this commit.",
+    "functional": "full",
+    "functional_evidence": "Program deployed and byte-identical to the build at the pinned commit; config, fee tier, pool and seed liquidity created; swaps both directions, open position, and fee harvest landed on devnet from a script and from the hosted UI; two on-chain rejections recorded."
   }
 ]

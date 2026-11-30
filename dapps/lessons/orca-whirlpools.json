@@ -1,0 +1,504 @@
+{
+ "title": "Orca Whirlpools: deploy and run a concentrated-liquidity AMM on Devnet",
+ "summary": "Deploy the real Orca Whirlpools program, create a config, fee tier, practice token and SOL/scUSDC pool, seed it with 50 Devnet SOL, then swap, provide liquidity in a price range and harvest fees from the browser.",
+ "what": "Orca Whirlpools is the concentrated-liquidity AMM behind most Orca volume on Solana. Instead of spreading liquidity across every price like a constant-product pool, each liquidity provider picks a **price range** and receives a **position NFT** for it. Inside the range their capital works much harder; outside it, it earns nothing. A swap walks the price across the ranges that providers chose, charging the pool fee at every step.\n\nSol.College deployed its own copy of the program to Devnet (program `WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB`), created its own `WhirlpoolsConfig`, a 0.30% fee tier, a practice stablecoin **scUSDC**, and a SOL/scUSDC pool seeded with about **50 Devnet SOL** and 7,500 scUSDC between 100 and 225 scUSDC per SOL. You trade and provide liquidity against that pool.",
+ "app_note": "The fork's own Next.js example (`examples/ts-sdk/next`) copied to `examples/ts-sdk/solcollege-devnet`, pointed at this deployment with `WhirlpoolDeployment.custom(program, config)` and exported statically. Added: pool stats, swap in both directions with an amount field, open a ±10% position, a positions list and Harvest fees. The program is upstream code with one off-by-default Cargo feature, `solcollege-devnet`, that swaps in this deployment's program id and admin key (Orca's own `whirLb…` id is already live on Devnet).",
+ "try_steps": [
+  {
+   "do": "Get about 0.3 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; use faucet.solana.com). Open [the app](/dapps/orca-whirlpools/).",
+   "see": "The **SOL / scUSDC pool** card: price around 147–150 scUSDC per SOL, active liquidity, current tick (about −19140) and Fee 0.3%, with links to the program, config and pool on Explorer."
+  },
+  {
+   "do": "Press **Connect Wallet** and choose Phantom.",
+   "see": "Your address appears in green and three cards appear: Swap, Provide concentrated liquidity, Your positions."
+  },
+  {
+   "do": "In **1 · Swap** keep **SOL → scUSDC**, type `0.05` and press **Swap (1% slippage)**. Approve.",
+   "see": "One transaction holding `swap_v2` (plus wSOL wrap/unwrap and associated token account creation). The status turns green, 'confirmed · view transaction', and the price ticks down slightly because you sold SOL into the pool.",
+   "ran": [
+    [
+     "Hosted app: Swap 0.05 SOL → scUSDC",
+     "2SSN9hHGruAZtDzj6rhTtKMz51RXmdrBjVRFw1KzsXCAjCotaz8G3rGKBkN1GCu7pFCgPceg69XXuphPviQQTPQS"
+    ]
+   ]
+  },
+  {
+   "do": "Switch to **scUSDC → SOL**, type `2` and swap again.",
+   "see": "The reverse `swap_v2`: 2 scUSDC in, about 0.0135 SOL out. Price ticks back up.",
+   "ran": [
+    [
+     "Hosted app: Swap 2 scUSDC → SOL",
+     "2biSRiV1NDGKNxG77MPKmPFb1EyuaG8iD3TNK4ztXVB5GUe3hbvBcPShSmENfUc6fVB7joeMFhba6C6DYqWPChb2"
+    ]
+   ]
+  },
+  {
+   "do": "In **2 · Provide concentrated liquidity** type `0.02` and press **Open position**. Approve.",
+   "see": "A transaction that mints a **position NFT** (`open_position_with_token_extensions`) and deposits SOL plus the matching scUSDC (`increase_liquidity_v2`) for the range current price ±10%. The position appears under **3 · Your positions** with its tick bounds and liquidity `L`.",
+   "ran": [
+    [
+     "Hosted app: Open position ±10% with 0.02 SOL; listed as ticks −20224…−18176",
+     "bqivf6JWKhh3fmNxNQtJfzfHW9cvf2dHmBZD2K43a8csGMrq5aBZiJ3SmxojrETq3a81b5pg3R719zuJBryH3YZ"
+    ]
+   ]
+  },
+  {
+   "do": "Make one more swap in either direction, then press **Harvest fees** on your position.",
+   "see": "`update_fees_and_rewards` then `collect_fees_v2`: the share of the 0.30% fee your liquidity earned on swaps that crossed your range lands in your wallet.",
+   "ran": [
+    [
+     "Hosted app: Harvest fees",
+     "5KSYyNz31X4YT4Sa7Y8fR3hUYhFqink6j3ENoND6yMDJYR5fhsdcXv8VrdJtbSpSaKNXSkvRXgzyj5e7uAo3BjsP"
+    ]
+   ]
+  },
+  {
+   "do": "Try to swap `0`.",
+   "see": "The app refuses before anything is signed: 'Enter an amount greater than 0'.",
+   "ran_note": "Checked in the hosted app; no transaction is sent."
+  }
+ ],
+ "diagram": "program  WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB  (upgrade authority = Sol.College admin BP1uw…)\n\nWhirlpoolsConfig  31V55P1i…   fee / protocol-fee / reward authorities, default protocol fee 3%\n  └─ FeeTier PDA [\"fee_tier\", config, 64]               tick spacing 64 → 0.30% default fee\n  └─ Whirlpool PDA [\"whirlpool\", config, SOL, scUSDC, 64]   7FsZHheB…\n        sqrt_price (Q64.64)   tick_current_index   liquidity (active)   fee_growth_global_a/b\n        token_vault_a (SOL)  token_vault_b (scUSDC)\n        ├─ TickArray PDAs [\"tick_array\", whirlpool, start_tick]   88 ticks each: liquidity_net, fee_growth_outside\n        └─ Position PDA [\"position\", position_mint]   tick_lower, tick_upper, liquidity, fee checkpoints\n              position NFT (Token-2022 mint, 1 supply) in the owner's wallet = the right to manage it\n\nswap_v2:     user ATA ─▶ vault_in;  price walks tick → tick inside tick arrays;  vault_out ─▶ user ATA\nopen + increase_liquidity: user ATAs ─▶ vaults, position.liquidity += L, ticks at both bounds updated\ncollect_fees_v2: vaults ─▶ owner ATAs  (fee_growth_inside × liquidity since last checkpoint)",
+ "accounts": [
+  [
+   "WhirlpoolsConfig",
+   "keypair account `31V55P1i…`",
+   "Authorities (fee, protocol fees, reward emissions) and the default protocol fee rate. Only an `ADMINS` key may create one."
+  ],
+  [
+   "FeeTier",
+   "`[\"fee_tier\", config, tick_spacing u16 LE]`",
+   "Default fee for pools with this tick spacing: 64 → 3000 (0.30%)"
+  ],
+  [
+   "Whirlpool",
+   "`[\"whirlpool\", config, mint_a, mint_b, tick_spacing u16 LE]`",
+   "sqrt_price, current tick, active liquidity, fee growth, vault addresses. Mints must be ordered (mint_a < mint_b)."
+  ],
+  [
+   "Token vaults",
+   "keypair token accounts owned by the Whirlpool PDA",
+   "Hold all pooled SOL (wSOL) and scUSDC: 52.5 SOL / 7,190 scUSDC after the proof run"
+  ],
+  [
+   "TickArray",
+   "`[\"tick_array\", whirlpool, start_tick_index]`",
+   "A window of 88 ticks × spacing; each initialized tick stores liquidity_net and fee_growth_outside"
+  ],
+  [
+   "Position",
+   "`[\"position\", position_mint]`",
+   "Range (tick_lower, tick_upper), liquidity, fee/reward checkpoints"
+  ],
+  [
+   "Position NFT",
+   "Token-2022 mint (keypair), supply 1",
+   "Whoever holds it can add/remove liquidity, collect fees and close the position"
+  ]
+ ],
+ "instructions": [
+  {
+   "name": "`initialize_config`: an admin-gated root of trust",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/instructions/initialize_config.rs",
+     "a": 6,
+     "b": 32,
+     "note": "accounts + handler"
+    },
+    {
+     "path": "programs/whirlpool/src/auth/admin.rs",
+     "a": 21,
+     "b": 38,
+     "note": "ADMINS under solcollege-devnet"
+    }
+   ],
+   "steps": [
+    "`constraint = is_admin_key(funder.key)`: only a key listed in `ADMINS` can create a config. Under the `solcollege-devnet` feature that list is the Sol.College deployer, so our config 31V55P1i… exists and nobody else can mint a competing \"official\" config on this program.",
+    "A wallet that is not an admin gets `ConstraintRaw` (2003) on account `funder` — recorded under Proof."
+   ]
+  },
+  {
+   "name": "`initialize_pool_v2`: the pool's address is its identity",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/instructions/v2/initialize_pool.rs",
+     "a": 14,
+     "b": 60,
+     "note": "accounts"
+    },
+    {
+     "path": "programs/whirlpool/src/instructions/v2/initialize_pool.rs",
+     "a": 63,
+     "b": 120,
+     "note": "handler"
+    }
+   ],
+   "steps": [
+    "Seeds `[\"whirlpool\", config, mint_a, mint_b, tick_spacing]` mean there is exactly one SOL/scUSDC pool per tick spacing per config, and any client can compute its address.",
+    "The two token vaults are fresh token accounts whose owner is the Whirlpool PDA, so only the program can move pooled funds.",
+    "Token badges are checked for Token-2022 mints with risky extensions; plain SPL Token mints like ours pass without one.",
+    "The initial price is passed as `initial_sqrt_price` (Q64.64), here √150 adjusted for decimals (9 for SOL, 6 for scUSDC)."
+   ]
+  },
+  {
+   "name": "`open_position_with_token_extensions` + `increase_liquidity_v2`: a range becomes an NFT",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/instructions/open_position_with_token_extensions.rs",
+     "a": 56,
+     "b": 110,
+     "note": "mint the position NFT"
+    },
+    {
+     "path": "programs/whirlpool/src/instructions/v2/increase_liquidity.rs",
+     "a": 69,
+     "b": 170,
+     "note": "deposit for liquidity L"
+    }
+   ],
+   "steps": [
+    "Opening mints a 1-supply Token-2022 NFT and creates the Position PDA from its mint. The range is two tick indices that must be multiples of the tick spacing (64).",
+    "`increase_liquidity_v2` takes a liquidity amount `L` and maximum token amounts. `calculate_liquidity_token_deltas` converts L into the exact SOL and scUSDC needed for the current price and range; if either exceeds your max, the instruction fails (TokenMaxExceeded).",
+    "Above the range a position holds only scUSDC, below it only SOL, inside it both — exactly what the SDK's quote showed when we seeded 100–225 with ~50 SOL."
+   ]
+  },
+  {
+   "name": "`swap_v2`: walking the price through ticks",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/manager/swap_manager.rs",
+     "a": 29,
+     "b": 95,
+     "note": "setup"
+    },
+    {
+     "path": "programs/whirlpool/src/manager/swap_manager.rs",
+     "a": 95,
+     "b": 200,
+     "note": "per-step loop"
+    },
+    {
+     "path": "programs/whirlpool/src/instructions/v2/swap.rs",
+     "a": 120,
+     "b": 148,
+     "note": "slippage check"
+    }
+   ],
+   "steps": [
+    "Each loop step finds the next initialized tick (or the price limit), calls `compute_swap` to see how far the remaining amount can push sqrt_price with the current liquidity, and takes the fee on that step's input.",
+    "Crossing an initialized tick applies its `liquidity_net`: entering a provider's range adds their liquidity, leaving removes it. That is how one pool serves many overlapping ranges.",
+    "After the loop the handler compares the output with `other_amount_threshold` (the SDK sets it from your slippage). Less than that → `AmountOutBelowMinimum` (6036); recorded under Proof with a threshold of 2× the quote."
+   ]
+  },
+  {
+   "name": "`collect_fees_v2`: fees are read from growth counters, not paid per swap",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/instructions/v2/collect_fees.rs",
+     "a": 51,
+     "b": 100
+    }
+   ],
+   "steps": [
+    "Swaps never touch positions. They bump `fee_growth_global` on the pool and `fee_growth_outside` on crossed ticks.",
+    "`update_fees_and_rewards` computes fee growth *inside* your range since your last checkpoint × your liquidity; `collect_fees_v2` transfers that amount from the vaults to you. Our student-1 position collected 41,300 lamports after a 2 SOL swap crossed its range."
+   ]
+  }
+ ],
+ "innovation": {
+  "title": "liquidity that only exists where its owner wants it",
+  "text": "A constant-product pool is one curve; a Whirlpool is many small constant-product curves stitched together at tick boundaries. Inside any tick interval the math is plain x·y=k on virtual reserves, so `compute_swap` is cheap, but the amount of liquidity changes as the price crosses ticks. Storing price as **√P in Q64.64** makes the token deltas linear in liquidity: Δa = L·(1/√P_low − 1/√P_high) and Δb = L·(√P_high − √P_low).",
+  "refs": [
+   {
+    "path": "programs/whirlpool/src/math/tick_math.rs",
+    "a": 15,
+    "b": 29,
+    "note": "tick → sqrt price"
+   },
+   {
+    "path": "programs/whirlpool/src/math/token_math.rs",
+    "a": 70,
+    "b": 150,
+    "note": "amount deltas"
+   },
+   {
+    "path": "programs/whirlpool/src/math/swap_math.rs",
+    "a": 16,
+    "b": 60,
+    "note": "one swap step"
+   }
+  ],
+  "more": [
+   "Tick i means price 1.0001^i (before decimal adjustment). Our pool sits near tick −19,140: 1.0001^−19140 × 10^(9−6) ≈ 147.5 scUSDC per SOL.",
+   "Concentration is leverage on fees: the student-1 position (130–175, ~0.2 SOL) earned fees on a 2 SOL swap in proportion to its 0.7% share of active liquidity, without needing anywhere near 0.7% of the pool's 52 SOL.",
+   "The cost is impermanent loss that is also concentrated: if the price leaves your range you end up 100% in the weaker token and stop earning until you reposition."
+  ]
+ },
+ "frontend": [
+  {
+   "title": "Point the official SDK at a different deployment",
+   "refs": [
+    {
+     "path": "examples/ts-sdk/solcollege-devnet/app/deployment.ts",
+     "a": 1,
+     "b": 12
+    }
+   ],
+   "steps": [
+    "`WhirlpoolDeployment.custom(PROGRAM_ID, CONFIG)` is all it takes: every SDK call derives PDAs and targets instructions from this pair. Passing it as `whirlpoolDeployment` is the only difference between this app and one that trades on Orca mainnet."
+   ]
+  },
+  {
+   "title": "Build with a no-op signer, sign once in the wallet",
+   "refs": [
+    {
+     "path": "examples/ts-sdk/solcollege-devnet/app/page.tsx",
+     "a": 84,
+     "b": 117
+    }
+   ],
+   "steps": [
+    "Instructions are built with `createNoopSigner(wallet address)`; the same instance must also be the fee payer or Kit reports 'multiple distinct signers'.",
+    "`buildTransaction` from `@orca-so/tx-sender` simulates to set the compute-unit limit and adds a priority fee, then the wallet signs via `modifyAndSignTransactions`.",
+    "The app sends the signed bytes itself and polls `getSignatureStatuses`, resending every 4 s, so it works on the public Devnet RPC without websockets."
+   ]
+  },
+  {
+   "title": "Swap, open position and harvest are three SDK calls",
+   "refs": [
+    {
+     "path": "examples/ts-sdk/solcollege-devnet/app/page.tsx",
+     "a": 119,
+     "b": 141
+    }
+   ],
+   "steps": [
+    "`swapInstructions(rpc, { inputAmount, mint }, POOL, { slippageToleranceBps: 100, ... })` quotes off-chain with the WASM core and returns ready instructions including wSOL wrapping.",
+    "`openPositionInstructions(..., price × 0.9, price × 1.1, ...)` turns prices into tick bounds aligned to spacing 64, creates any missing tick arrays and caps deposits by your max amounts.",
+    "`harvestPositionInstructions` bundles `update_fees_and_rewards` and `collect_fees_v2`."
+   ]
+  }
+ ],
+ "exercises": [
+  {
+   "title": "Derive the pool address yourself",
+   "steps": [
+    "With `@solana/kit`, call `getProgramDerivedAddress({ programAddress: 'WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB', seeds: ['whirlpool', config, SOL mint, scUSDC mint, tickSpacing as 2 little-endian bytes] })` using config `31V55P1icQKF9XrtxKGJ9PPvkVYvrdmf1pe1ooswMkHE`, SOL `So11111111111111111111111111111111111111112`, scUSDC `8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb`, tick spacing 64."
+   ],
+   "expect": "`7FsZHheBiTa8ByJDrAw2X7QhpUvCisVbuoKFAezHzQsJ`, the pool the app trades against.",
+   "hint": "Use `getAddressEncoder().encode(addr)` for the three addresses and `new Uint8Array([64, 0])` for the tick spacing.",
+   "approach": "If you get a different address, check mint order (SOL's bytes sort first here) and that tick spacing is a u16, not a string."
+  },
+  {
+   "title": "Explain a quote",
+   "steps": [
+    "Before swapping 0.5 SOL at a pool price of 150, predict the output with no price impact and a 0.30% fee.",
+    "Compare with the recorded quote: 74.638286 scUSDC (minimum 73.891903 at 1% slippage)."
+   ],
+   "expect": "0.5 × 150 × 0.997 = 74.775; the extra ~0.137 scUSDC difference is price impact from moving √P with finite liquidity.",
+   "hint": "Fee first, then the curve.",
+   "approach": "Fee: 0.5 SOL × 0.3% = 0.0015 SOL. The rest moves the price down a few ticks; integrating along the curve gives slightly less than spot."
+  },
+  {
+   "title": "Predict your fee share",
+   "steps": [
+    "Open a ±10% position with 0.02 SOL, note its liquidity L from the positions list and the pool's active liquidity on the stats card.",
+    "Have someone (or a second wallet) swap 0.5 SOL, then Harvest."
+   ],
+   "expect": "Fees ≈ 0.5 SOL × 0.3% × 0.97 (after the 3% protocol share) × L_you / L_active, collected in SOL.",
+   "hint": "Only swaps whose price path is inside your range pay you.",
+   "approach": "With L ≈ 1.6×10⁸ against ≈1.06×10¹¹ active, expect roughly 0.15% of 0.001455 SOL ≈ 2,200 lamports."
+  },
+  {
+   "title": "Find the slippage guard",
+   "steps": [
+    "Read `swap.rs` lines 120–148 and the recorded rejected swap under Proof.",
+    "Explain which instruction argument the SDK fills from `slippageToleranceBps`."
+   ],
+   "expect": "`other_amount_threshold`: minimum output for exact-in, maximum input for exact-out. Setting it to 2× the quote made the program return AmountOutBelowMinimum (6036).",
+   "hint": "The check runs after the swap loop, before tokens move.",
+   "approach": "Decode the swap_v2 data in the failed transaction on Explorer and compare other_amount_threshold with the logged quote."
+  },
+  {
+   "title": "Reset and rebuild your own deployment (local)",
+   "steps": [
+    "Clone the fork at the pinned commit, change the id in `lib.rs` and `pinocchio/constants/address.rs` and the admin in `auth/admin.rs` to your keys.",
+    "`cargo-build-sbf --features solcollege-devnet`, deploy with `--max-len 2000000`, then run `scripts/solcollege-devnet/bootstrap.mjs`."
+   ],
+   "expect": "Your own config, fee tier, mint and pool, plus a log of signatures like ours. Budget ≈ 14 SOL for program rent plus whatever liquidity you seed.",
+   "hint": "Delete `state.json` to start a new config without redeploying the program.",
+   "approach": "See `docs/solcollege-devnet.md` in the fork for the exact toolchain (Agave 2.3.13, platform-tools v1.48, anchor-lang 0.32.1)."
+  }
+ ],
+ "not_covered": "Exercised end to end: config, fee tier, pool creation, seed liquidity, swaps both ways, opening a position and harvesting fees (script and hosted UI), plus two on-chain rejections. Not exercised: decrease liquidity / close position, rewards (initialize_reward, set_reward_emissions), Token-2022 pools and token badges, adaptive-fee tiers, position bundles, lock_position and two-hop swaps.",
+ "path_order": 17,
+ "path_stage": 3,
+ "difficulty": "Advanced",
+ "time": "90 min",
+ "objectives": [
+  "Explain how a Whirlpool stores price (√P, Q64.64), ticks and active liquidity, and derive its PDA.",
+  "Provide liquidity in a chosen price range, read the position back, and harvest the fees it earned.",
+  "Trace a swap through the tick-crossing loop and the slippage check, using real Devnet signatures."
+ ],
+ "prereqs": [
+  "Phantom on Devnet with about 0.3 practice SOL.",
+  "Comfort with SPL tokens and associated token accounts, PDAs and CPIs (Stage 1–2 of the [learning path](/lessons/path/)).",
+  "Optional for the reset exercise: Rust, Agave CLI 2.3.x and Node 20+."
+ ],
+ "concepts": [
+  "pda",
+  "seeds",
+  "token-account",
+  "ata",
+  "token-program",
+  "token-2022",
+  "cpi",
+  "nft",
+  "amm",
+  "concentrated-liquidity",
+  "fixed-point",
+  "slippage",
+  "fees",
+  "upgradeable-program"
+ ],
+ "build": {
+  "dir": "programs/whirlpool",
+  "anchor": "0.32.1",
+  "test": "cargo test --lib (691 tests)",
+  "note": "anchor-lang 0.32.1, solana-program 2.2.1, host Rust 1.86.0 (rust-toolchain.toml). Built with cargo-build-sbf from Agave 2.3.13 (platform-tools v1.48): `cargo-build-sbf --features solcollege-devnet`. On-chain bytes match the build (sha256 cc58d486c549508e0632cdc4ceed465188fe57d7a30520194b642a7a901a9d72). App: `examples/ts-sdk/solcollege-devnet`, `npm install && npx next build`."
+ },
+ "functional": "full",
+ "content_version": "2026-11-30.1",
+ "content_review": "2026-11-30",
+ "content_owner": "Sol.College curriculum",
+ "student_outcome": "Swap on a real concentrated-liquidity pool, open a ranged position and harvest its fees on Devnet, and explain from the program source why only in-range liquidity earns and how slippage is enforced.",
+ "delivery": "Browser practice + evidence inspection + optional local redeploy",
+ "track": "application-lab",
+ "assessment": {
+  "purpose": "Determine whether the student understands ranged liquidity, how swaps cross ticks, how fees reach positions, and how slippage is enforced.",
+  "criteria": [
+   {
+    "id": "c1",
+    "title": "Explains ranged liquidity",
+    "question": "Why does your 0.02 SOL position earn a visible share of a swap's fee even though the pool holds 52 SOL?",
+    "not_yet": "Thinks fees are split by share of total tokens in the pool.",
+    "support": "Correct after comparing L_you with active liquidity on the stats card.",
+    "independent": "States fees are split by share of liquidity active at the price where the swap happens; out-of-range liquidity earns nothing.",
+    "misconception": "Fees are proportional to deposit size across the whole pool."
+   },
+   {
+    "id": "c2",
+    "title": "Traces a swap",
+    "question": "What happens inside swap_v2 when the price crosses an initialized tick?",
+    "not_yet": "Describes a single x·y=k calculation for the whole swap.",
+    "support": "Names compute_swap per step after reading swap_manager.rs.",
+    "independent": "Per step: compute_swap to the next tick or limit, take fee, update fee growth; on crossing, apply liquidity_net and flip fee_growth_outside.",
+    "misconception": "A concentrated pool is one curve."
+   },
+   {
+    "id": "c3",
+    "title": "Explains slippage enforcement",
+    "question": "Which field enforces your 1% slippage, and what error appears if it is violated?",
+    "not_yet": "Thinks slippage is only checked in the UI.",
+    "support": "Finds other_amount_threshold after the hint.",
+    "independent": "other_amount_threshold checked after the loop; AmountOutBelowMinimum 6036 for exact-in (see the recorded failed transaction).",
+    "misconception": "Slippage tolerance is enforced by the wallet."
+   },
+   {
+    "id": "c4",
+    "title": "Separates evidence",
+    "question": "Which signatures on this page prove your own work?",
+    "not_yet": "Cites the Proof signatures as their own.",
+    "support": "Distinguishes after a prompt.",
+    "independent": "Only signatures from their own wallet count; the Proof list is Sol.College's historical run.",
+    "misconception": "Any successful signature on the lesson page counts as my mastery."
+   }
+  ]
+ },
+ "learning_loop": {
+  "objective": "Explain why concentrated liquidity earns only in range — then prove it by opening and harvesting your own position.",
+  "predict_question": "You open a position covering 130–175 scUSDC per SOL with the pool at 147. Then someone sells SOL until the price is 120. Which statement is true afterwards?",
+  "predict_options": [
+   {
+    "id": "both",
+    "label": "Your position still holds SOL and scUSDC and keeps earning fees"
+   },
+   {
+    "id": "sol",
+    "label": "Your position is now all SOL and earns no fees until the price returns to the range"
+   },
+   {
+    "id": "usdc",
+    "label": "Your position is now all scUSDC and keeps earning fees"
+   }
+  ],
+  "predict_answer": "sol",
+  "predict_why": "Selling SOL pushes the price down through your range; along the way your scUSDC is swapped for SOL. Below 130 the position is 100% SOL and inactive: its liquidity is removed from the active total when the price crosses its lower tick, so it earns nothing.",
+  "act": "In practical mode: connect a Devnet wallet, swap a little SOL for scUSDC, open a ±10% position, make or wait for a swap, then Harvest. In observation mode: open the recorded student-1 open-position and harvest signatures under Proof and the seed-position transaction.",
+  "inspect": [
+   {
+    "id": "wallet",
+    "label": "Your wallet (short)",
+    "placeholder": "e.g. 2Jtx…"
+   },
+   {
+    "id": "position",
+    "label": "Position mint (short)",
+    "placeholder": "e.g. CNMc…"
+   },
+   {
+    "id": "ticks",
+    "label": "Tick range",
+    "placeholder": "e.g. −20224…−18176"
+   },
+   {
+    "id": "liq",
+    "label": "Your L vs active L",
+    "placeholder": "e.g. 1.6e8 / 1.06e11"
+   },
+   {
+    "id": "fees",
+    "label": "Fees harvested",
+    "placeholder": "e.g. 2,000 lamports"
+   }
+  ],
+  "explain_question": "Why does storing √P instead of P make the token amounts for a position linear in its liquidity L?",
+  "transfer": "Without re-reading the walkthrough: a second pool for SOL/scUSDC with tick spacing 8 is created on the same config. What is different about its address, its default fee and the price granularity of positions in it?"
+ },
+ "reference_release": {
+  "fork": "https://github.com/Blockchains/whirlpools",
+  "commit": "a32c8134e90061a4604e5c211e18994103da89d4",
+  "program": "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB",
+  "so_sha256": "cc58d486c549508e0632cdc4ceed465188fe57d7a30520194b642a7a901a9d72",
+  "toolchain": {
+   "agave": "2.3.13",
+   "platform_tools": "v1.48 (rustc 1.84.1)",
+   "host_rust": "1.86.0",
+   "anchor_lang": "0.32.1",
+   "node": "22+",
+   "sdk": "@orca-so/whirlpools 8.0.1"
+  },
+  "practice_identities": [
+   [
+    "admin / deployer",
+    "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+   ],
+   [
+    "student-1 (script)",
+    "see tests/devnet/logs (public key only)"
+   ],
+   [
+    "UI tester",
+    "2Jtxn5LegYACvU1vjoDwpfZirHC1uE3eBSDXX29QTwff"
+   ]
+  ],
+  "reset": "Delete scripts/solcollege-devnet/state.json and run `node bootstrap.mjs bootstrap` for a fresh config/pool/seed; update app/deployment.ts and rebuild. The program does not need redeploying.",
+  "backlog": [
+   "Add decrease-liquidity / close-position buttons and a range picker",
+   "Add a rewards emission (initialize_reward) in scUSDC and show accrued rewards",
+   "A Token-2022 pool with a transfer-fee mint and token badge",
+   "Run the upstream LiteSVM integration suite in CI for the fork"
+  ]
+ }
+}

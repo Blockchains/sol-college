@@ -3,7 +3,7 @@ The wallet registers through the Wallet Standard as "Phantom" (so both wallet-st
 PhantomWalletAdapter pick it up) and signs with a devnet test keypair held only by this Python process.
 Devnet HTTP RPC and websocket subscriptions from the page are served through a reachable devnet RPC
 (the box cannot reach api.devnet.solana.com). Prints one JSON line per step.
-Usage: python3 wallet_click.py <app> <base url> <tester keypair.json>   (app: poe | picassol | trustlock | gree)"""
+Usage: python3 wallet_click.py <app> <base url> <tester keypair.json>   (app: poe | picassol | trustlock | gree | orca | ...)"""
 import sys, json, time, base64, threading, urllib.request, re, os, pathlib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from playwright.sync_api import sync_playwright
@@ -146,7 +146,33 @@ def connect(pg, label='Select Wallet'):
 def body(pg): return pg.inner_text('body')
 def sigs_new(before): return SENT[before:]
 def run(pg):
-    if app == 'gree':
+    if app == 'orca':
+        # Orca Whirlpools (Sol.College devnet deployment): swap both ways, open a +-10% position, harvest fees
+        pg.goto(base, wait_until='domcontentloaded'); pump(pg, 6000)
+        pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800)
+        pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 3000)
+        log(step='connected', price=pg.get_by_test_id('price').inner_text(), connected=ADDR[:4] in body(pg))
+        def act(label, button):
+            n = len(SENT); pg.get_by_role('button', name=button).click()
+            for _ in range(60):
+                pump(pg, 1000); st = pg.get_by_test_id('status').inner_text() if pg.get_by_test_id('status').count() else ''
+                if 'confirmed' in st.split(' · ')[0] or 'failed' in st: break
+            sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html()) if pg.get_by_test_id('status').count() else []
+            log(step=label, status=st[:300], sig=sigs[0] if sigs else None, sent=sigs_new(n))
+        pg.get_by_label('Swap amount').fill('0.05'); act('swap_0.05_SOL_to_scUSDC_via_ui', re.compile(r'^Swap \(1%'))
+        pg.get_by_role('button', name='scUSDC → SOL').click(); pg.get_by_label('Swap amount').fill('2'); act('swap_2_scUSDC_to_SOL_via_ui', re.compile(r'^Swap \(1%'))
+        pg.get_by_label('Swap amount').fill('0'); act('reject_zero_amount_via_ui (client-side guard)', re.compile(r'^Swap \(1%'))
+        pg.get_by_label('Liquidity SOL amount').fill('0.02'); act('open_position_pm10pct_0.02_SOL_via_ui', 'Open position')
+        pump(pg, 4000); log(step='positions_listed', text=body(pg)[body(pg).find('3 · Your positions'):][:300])
+        hb = pg.get_by_role('button', name='Harvest fees')
+        if hb.count():
+            n = len(SENT); hb.first.click()
+            for _ in range(60):
+                pump(pg, 1000); st = pg.get_by_test_id('status').inner_text()
+                if 'confirmed' in st.split(' · ')[0] or 'failed' in st: break
+            sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html()); log(step='harvest_fees_via_ui', status=st[:300], sig=sigs[0] if sigs else None)
+        log(step='pool_after', price=pg.get_by_test_id('price').inner_text())
+    elif app == 'gree':
         pg.goto(base + '#/gree', wait_until='domcontentloaded'); pump(pg, 4000); connect(pg)
         pump(pg, 3000); n = len(SENT); log(step='connected', text=body(pg)[:200])
         pg.get_by_role('button', name=re.compile('Run program', re.I)).click(); pump(pg, 30000)
