@@ -147,31 +147,41 @@ def body(pg): return pg.inner_text('body')
 def sigs_new(before): return SENT[before:]
 def run(pg):
     if app == 'orca':
-        # Orca Whirlpools (Sol.College devnet deployment): swap both ways, open a +-10% position, harvest fees
+        # Orca Whirlpools (Sol.College devnet deployment): full lifecycle in the hosted app
         pg.goto(base, wait_until='domcontentloaded'); pump(pg, 6000)
         pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800)
         pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 3000)
-        log(step='connected', price=pg.get_by_test_id('price').inner_text(), connected=ADDR[:4] in body(pg))
-        def act(label, button):
-            n = len(SENT); pg.get_by_role('button', name=button).click()
+        log(step='connected', price=pg.get_by_test_id('price').inner_text(), reward=pg.get_by_test_id('reward-rate').inner_text(), connected=ADDR[:4] in body(pg))
+        def act(label, target):
+            n = len(SENT); (pg.get_by_role('button', name=target) if isinstance(target, (str, re.Pattern)) else target).click(); st = ''
             for _ in range(60):
                 pump(pg, 1000); st = pg.get_by_test_id('status').inner_text() if pg.get_by_test_id('status').count() else ''
-                if 'confirmed' in st.split(' · ')[0] or 'failed' in st: break
+                if 'confirmed' in st.split(' · ')[0] or 'failed' in st or 'Enter ' in st or 'no liquidity' in st: break
             sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html()) if pg.get_by_test_id('status').count() else []
-            log(step=label, status=st[:300], sig=sigs[0] if sigs else None, sent=sigs_new(n))
-        pg.get_by_label('Swap amount').fill('0.05'); act('swap_0.05_SOL_to_scUSDC_via_ui', re.compile(r'^Swap \(1%'))
-        pg.get_by_role('button', name='scUSDC → SOL').click(); pg.get_by_label('Swap amount').fill('2'); act('swap_2_scUSDC_to_SOL_via_ui', re.compile(r'^Swap \(1%'))
-        pg.get_by_label('Swap amount').fill('0'); act('reject_zero_amount_via_ui (client-side guard)', re.compile(r'^Swap \(1%'))
+            log(step=label, status=st[:300], sig=sigs[0] if sigs and 'confirmed' in st else None, sent=sigs_new(n)); pump(pg, 3000)
+        swap = re.compile(r'^Swap \(1%')
+        pg.get_by_label('Swap amount').fill('0.05'); act('swap_0.05_SOL_to_scUSDC_via_ui', swap)
+        pg.get_by_role('button', name='scUSDC → SOL').click(); pg.get_by_label('Swap amount').fill('2'); act('swap_2_scUSDC_to_SOL_via_ui', swap)
+        pg.get_by_label('Swap amount').fill('0'); act('reject_zero_amount_via_ui (client-side guard)', swap)
         pg.get_by_label('Liquidity SOL amount').fill('0.02'); act('open_position_pm10pct_0.02_SOL_via_ui', 'Open position')
-        pump(pg, 4000); log(step='positions_listed', text=body(pg)[body(pg).find('3 · Your positions'):][:300])
-        hb = pg.get_by_role('button', name='Harvest fees')
-        if hb.count():
-            n = len(SENT); hb.first.click()
-            for _ in range(60):
-                pump(pg, 1000); st = pg.get_by_test_id('status').inner_text()
-                if 'confirmed' in st.split(' · ')[0] or 'failed' in st: break
-            sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html()); log(step='harvest_fees_via_ui', status=st[:300], sig=sigs[0] if sigs else None)
-        log(step='pool_after', price=pg.get_by_test_id('price').inner_text())
+        pump(pg, 20000); pg.reload(wait_until='domcontentloaded'); pump(pg, 5000)
+        pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800); pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 8000)
+        first = lambda: pg.get_by_test_id('position').first
+        log(step='positions_listed', count=pg.get_by_test_id('position').count(), first=first().inner_text()[:300])
+        act('harvest_fees_and_rewards_via_ui', first().get_by_role('button', name='Harvest fees + rewards'))
+        first().get_by_label('Percent of liquidity to remove').fill('0'); act('reject_remove_0pct_via_ui (client-side guard)', first().get_by_role('button', name='Remove liquidity'))
+        first().get_by_label('Percent of liquidity to remove').fill('50'); act('remove_50pct_liquidity_via_ui', first().get_by_role('button', name='Remove liquidity'))
+        log(step='after_remove_50', first=first().inner_text()[:300])
+        first().get_by_label('Percent of liquidity to remove').fill('100'); act('remove_100pct_liquidity_via_ui', first().get_by_role('button', name='Remove liquidity'))
+        log(step='after_remove_100', first=first().inner_text()[:300])
+        first().get_by_label('Percent of liquidity to remove').fill('10'); act('reject_remove_from_empty_position_via_ui (client-side guard)', first().get_by_role('button', name='Remove liquidity'))
+        while pg.get_by_test_id('position').count():
+            before = pg.get_by_test_id('position').count()
+            act(f'close_position_via_ui ({before} listed)', first().get_by_role('button', name='Close position'))
+            pump(pg, 4000)
+            if pg.get_by_test_id('position').count() >= before: break
+        log(step='positions_after_close', count=pg.get_by_test_id('position').count(), text=body(pg)[body(pg).find('3 · Your positions'):][:200])
+        log(step='pool_after', price=pg.get_by_test_id('price').inner_text(), scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
     elif app == 'gree':
         pg.goto(base + '#/gree', wait_until='domcontentloaded'); pump(pg, 4000); connect(pg)
         pump(pg, 3000); n = len(SENT); log(step='connected', text=body(pg)[:200])
@@ -643,7 +653,7 @@ def run(pg):
         pg.get_by_role('button', name='Clear').click(); pump(pg, 25000)
         log(step='clear_via_ui', sent=sigs_new(n), text=body(pg)[:400])
 with sync_playwright() as p:
-    b = p.chromium.launch(); ctx = b.new_context(viewport={'width': 1280, 'height': 900}); pg = ctx.new_page(); errs = []
+    b = p.chromium.launch(); ctx = b.new_context(viewport={'width': int(os.environ.get('SC_WIDTH', 1280)), 'height': 900}); pg = ctx.new_page(); errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)[:200]))
     pg.on('console', lambda m: errs.append('console:' + m.text[:200]) if m.type == 'error' or __import__('os').environ.get('SC_DEBUG') else None)
     ctx.expose_function('__scWallet', wallet_call); ctx.add_init_script(INIT)

@@ -1,10 +1,11 @@
-// Devnet end-to-end flow for orca-whirlpools (copy of https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/scripts/solcollege-devnet/bootstrap.mjs).
+// Devnet end-to-end flow for orca-whirlpools (copy of https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/scripts/solcollege-devnet/bootstrap.mjs).
 // Usage: from the fork's scripts/solcollege-devnet/ (npm install), node orca-whirlpools.mjs [bootstrap|all|negative]. Never prints keys.
 // Sol.College: bootstrap the Sol.College Devnet Whirlpools deployment, then run the proof flow.
 // Idempotent: state.json holds public addresses only. Keys are read from local files and never printed.
 import fs from "node:fs";
 import os from "node:os";
 import {
+  getProgramDerivedAddress, getAddressEncoder,
   createSolanaRpc, address, createKeyPairSignerFromBytes, generateKeyPairSigner, pipe,
   createTransactionMessage, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash,
   appendTransactionMessageInstructions, signTransactionMessageWithSigners, getBase64EncodedWireTransaction,
@@ -18,10 +19,13 @@ import {
 import {
   WhirlpoolDeployment, getInitializeConfigInstruction, getInitializeFeeTierInstruction, getFeeTierAddress,
   fetchMaybeWhirlpoolsConfig, fetchMaybeFeeTier, fetchWhirlpool, getSwapV2InstructionDataDecoder, getSwapV2InstructionDataEncoder,
+  getInitializeRewardV2Instruction, getSetRewardEmissionsV2Instruction, getClosePositionWithTokenExtensionsInstruction,
+  getDecreaseLiquidityV2InstructionDataDecoder, getDecreaseLiquidityV2InstructionDataEncoder, getPositionAddress, fetchPosition, DECREASE_LIQUIDITY_V2_DISCRIMINATOR,
 } from "@orca-so/whirlpools-client";
+import { getTransferInstruction } from "@solana-program/token";
 import {
   createConcentratedLiquidityPoolInstructions, openPositionInstructions, swapInstructions, orderMints,
-  harvestPositionInstructions, fetchPositionsForOwner,
+  harvestPositionInstructions, fetchPositionsForOwner, decreaseLiquidityInstructions, closePositionInstructions,
 } from "@orca-so/whirlpools";
 import { setRpc } from "@orca-so/tx-sender";
 import { getSetComputeUnitLimitInstruction, getSetComputeUnitPriceInstruction } from "@solana-program/compute-budget";
@@ -91,6 +95,7 @@ async function sendExpectFail(label, ixs, payer) {
 }
 
 const step = process.argv[2] || "all";
+const enc = getAddressEncoder();
 const dep = () => WhirlpoolDeployment.custom(PROGRAM, address(state.config));
 
 // 1. WhirlpoolsConfig (admin-gated: is_admin_key) + fee tier 64 @ 0.30%
@@ -149,6 +154,78 @@ if (step === "bootstrap") process.exit(0);
 
 const swapIx = async (who, mint, amount, slip = 100) => swapInstructions(rpc, { inputAmount: amount, mint }, address(state.pool),
   { slippageToleranceBps: slip, signer: who, whirlpoolDeployment: dep() });
+
+// 7. Lifecycle: rewards (init, fund, emissions), position earns + claims, remove liquidity, close
+if (step === "lifecycle") {
+  const T22 = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+  const mint = address(state.scUSDC), pool = address(state.pool);
+  const [adminAta] = await findAssociatedTokenPda({ owner: admin.address, mint, tokenProgram: TOKEN_PROGRAM_ADDRESS });
+  const [badge] = await getProgramDerivedAddress({ programAddress: PROGRAM, seeds: ["token_badge", enc.encode(address(state.config)), enc.encode(mint)] });
+  const intruder = await keyFile("intruder-1");
+  if (!state.rewardVault) {
+    // negative: a wallet that is not the pool's reward authority cannot add a reward
+    const fakeVault = await generateKeyPairSigner();
+    await sendExpectFail("REJECT initialize_reward_v2 by non reward-authority", [getInitializeRewardV2Instruction({ rewardAuthority: intruder, funder: intruder, whirlpool: pool,
+      rewardMint: mint, rewardTokenBadge: badge, rewardVault: fakeVault, rewardTokenProgram: TOKEN_PROGRAM_ADDRESS, rewardIndex: 0 }, { programAddress: PROGRAM })], intruder);
+    const vault = await keyFile("reward-vault-0");
+    await send("initialize_reward_v2 (index 0, scUSDC)", [getInitializeRewardV2Instruction({ rewardAuthority: admin, funder: admin, whirlpool: pool,
+      rewardMint: mint, rewardTokenBadge: badge, rewardVault: vault, rewardTokenProgram: TOKEN_PROGRAM_ADDRESS, rewardIndex: 0 }, { programAddress: PROGRAM })]);
+    state.rewardVault = vault.address; save();
+  }
+  const vault = address(state.rewardVault);
+  const vbal = BigInt((await rpc.getTokenAccountBalance(vault).send()).value.amount);
+  if (vbal === 0n) {
+    // negative: emissions that the (empty) vault cannot cover for one day
+    await sendExpectFail("REJECT set_reward_emissions_v2 with empty vault (RewardVaultAmountInsufficient)", [getSetRewardEmissionsV2Instruction({ whirlpool: pool,
+      rewardAuthority: admin, rewardVault: vault, rewardIndex: 0, emissionsPerSecondX64: 1_000_000n << 64n }, { programAddress: PROGRAM })], admin);
+    await send("fund reward vault: 10,000,000 scUSDC", [getTransferInstruction({ source: adminAta, destination: vault, authority: admin, amount: 10_000_000_000_000n })]);
+    await send("set_reward_emissions_v2: 1 scUSDC per second", [getSetRewardEmissionsV2Instruction({ whirlpool: pool,
+      rewardAuthority: admin, rewardVault: vault, rewardIndex: 0, emissionsPerSecondX64: 1_000_000n << 64n }, { programAddress: PROGRAM })]);
+  }
+  // student-2 opens an in-range position, earns fees + rewards, harvests, removes liquidity, closes
+  const st2 = await keyFile("student-2");
+  state.student2 = st2.address; save();
+  if ((await rpc.getBalance(st2.address).send()).value < 500_000_000n)
+    await send("fund student-2 (1 SOL)", [getTransferSolInstruction({ source: admin, destination: st2.address, amount: lamports(1_000_000_000n) })]);
+  let sw = await swapIx(st2, SOL, 300_000_000n);
+  await send("student-2 swap 0.3 SOL -> scUSDC", sw.instructions, st2);
+  const pl = await fetchWhirlpool(rpc, pool);
+  const price = Number(pl.data.sqrtPrice) ** 2 / 2 ** 128 * 1000;
+  const op2 = await openPositionInstructions(rpc, pool, { tokenMaxA: 200_000_000n, tokenMaxB: 40_000_000n }, price * 0.95, price * 1.05,
+    { slippageToleranceBps: 100, funder: st2, whirlpoolDeployment: dep() });
+  await send("student-2 open_position ±5% + increase_liquidity", op2.instructions, st2);
+  state.student2Position = op2.positionMint; save();
+  sw = await swapIx(admin, SOL, 1_000_000_000n); await send("admin swap 1 SOL -> scUSDC (through student-2 range)", sw.instructions);
+  await new Promise((r) => setTimeout(r, 20000));
+  let hv = await harvestPositionInstructions(rpc, op2.positionMint, { authority: st2, whirlpoolDeployment: dep() });
+  log({ label: "student-2 harvest quote", feesA: hv.feesQuote.feeOwedA, feesB: hv.feesQuote.feeOwedB, rewards: hv.rewardsQuote.rewards.map((r) => r.rewardsOwed) });
+  await send("student-2 harvest: collect_fees_v2 + collect_reward_v2 (scUSDC rewards)", hv.instructions, st2);
+  const [posAddr] = await getPositionAddress(op2.positionMint, PROGRAM);
+  const pos = await fetchPosition(rpc, posAddr);
+  // negative: remove more liquidity than the position holds
+  const dl = await decreaseLiquidityInstructions(rpc, op2.positionMint, { liquidity: pos.data.liquidity / 2n }, { slippageToleranceBps: 100, authority: st2, whirlpoolDeployment: dep() });
+  const isDec = (ix) => ix.programAddress === PROGRAM && DECREASE_LIQUIDITY_V2_DISCRIMINATOR.every((b, i) => ix.data[i] === b);
+  const over = dl.instructions.map((ix) => !isDec(ix) ? ix : (() => {
+    try { const d = getDecreaseLiquidityV2InstructionDataDecoder().decode(ix.data);
+      return { ...ix, data: getDecreaseLiquidityV2InstructionDataEncoder().encode({ ...d, liquidityAmount: pos.data.liquidity + 1n, tokenMinA: 0n, tokenMinB: 0n }) }; } catch { return ix; } })());
+  await sendExpectFail("REJECT decrease_liquidity_v2 above position liquidity", over, st2);
+  // negative: close while liquidity is still in the position
+  const [posAta] = await findAssociatedTokenPda({ owner: st2.address, mint: op2.positionMint, tokenProgram: T22 });
+  const closeIx = getClosePositionWithTokenExtensionsInstruction({ positionAuthority: st2, receiver: st2.address, position: posAddr, positionMint: op2.positionMint, positionTokenAccount: posAta }, { programAddress: PROGRAM });
+  await sendExpectFail("REJECT close_position_with_token_extensions while liquidity > 0 (ClosePositionNotEmpty)", [closeIx], st2);
+  await send("student-2 decrease_liquidity_v2: remove 50%", dl.instructions, st2);
+  const pos2 = await fetchPosition(rpc, posAddr);
+  const dl2 = await decreaseLiquidityInstructions(rpc, op2.positionMint, { liquidity: pos2.data.liquidity }, { slippageToleranceBps: 100, authority: st2, whirlpoolDeployment: dep() });
+  await send("student-2 decrease_liquidity_v2: remove remaining 100%", dl2.instructions, st2);
+  const cp = await closePositionInstructions(rpc, op2.positionMint, { slippageToleranceBps: 100, authority: st2, whirlpoolDeployment: dep() });
+  log({ label: "close quote", rewards: cp.rewardsQuote.rewards.map((r) => r.rewardsOwed), feesA: cp.feesQuote.feeOwedA, feesB: cp.feesQuote.feeOwedB });
+  await send("student-2 close position (collect leftovers + close_position_with_token_extensions)", cp.instructions, st2);
+  const gone = await rpc.getAccountInfo(posAddr, { encoding: "base64" }).send();
+  log({ label: "position account after close", exists: gone.value !== null });
+  const w = await fetchWhirlpool(rpc, pool);
+  log({ label: "reward info 0", mint: w.data.rewardInfos[0].mint, vault: w.data.rewardInfos[0].vault, emissionsPerSecondX64: w.data.rewardInfos[0].emissionsPerSecondX64, growthGlobalX64: w.data.rewardInfos[0].growthGlobalX64 });
+  process.exit(0);
+}
 let s;
 if (step !== "negative") {
 // 5. Practice identity "student-1": funded with 2 SOL, swaps both ways, opens its own narrow position

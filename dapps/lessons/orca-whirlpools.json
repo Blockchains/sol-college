@@ -1,64 +1,88 @@
 {
- "title": "Orca Whirlpools: deploy and run a concentrated-liquidity AMM on Devnet",
- "summary": "Deploy the real Orca Whirlpools program, create a config, fee tier, practice token and SOL/scUSDC pool, seed it with 50 Devnet SOL, then swap, provide liquidity in a price range and harvest fees from the browser.",
- "what": "Orca Whirlpools is the concentrated-liquidity AMM behind most Orca volume on Solana. Instead of spreading liquidity across every price like a constant-product pool, each liquidity provider picks a **price range** and receives a **position NFT** for it. Inside the range their capital works much harder; outside it, it earns nothing. A swap walks the price across the ranges that providers chose, charging the pool fee at every step.\n\nSol.College deployed its own copy of the program to Devnet (program `WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB`), created its own `WhirlpoolsConfig`, a 0.30% fee tier, a practice stablecoin **scUSDC**, and a SOL/scUSDC pool seeded with about **50 Devnet SOL** and 7,500 scUSDC between 100 and 225 scUSDC per SOL. You trade and provide liquidity against that pool.",
- "app_note": "The fork's own Next.js example (`examples/ts-sdk/next`) copied to `examples/ts-sdk/solcollege-devnet`, pointed at this deployment with `WhirlpoolDeployment.custom(program, config)` and exported statically. Added: pool stats, swap in both directions with an amount field, open a ±10% position, a positions list and Harvest fees. The program is upstream code with one off-by-default Cargo feature, `solcollege-devnet`, that swaps in this deployment's program id and admin key (Orca's own `whirLb…` id is already live on Devnet).",
+ "title": "Orca Whirlpools (flagship): build, run and extend a concentrated-liquidity AMM on Devnet",
+ "summary": "The full stack of a production Solana AMM: deploy the real Orca Whirlpools program, create config, fee tier, token and pool, seed it, then swap, open a ranged position, earn and claim fees and liquidity rewards, remove liquidity and close, from a browser app driven by the official @orca-so/whirlpools-sdk.",
+ "what": "Orca Whirlpools is the concentrated-liquidity AMM behind most Orca volume on Solana. Instead of spreading liquidity across every price like a constant-product pool, each liquidity provider picks a **price range** and receives a **position NFT** for it. Inside the range their capital works much harder; outside it, it earns nothing. A swap walks the price across the ranges that providers chose, charging the pool fee at every step.\n\nSol.College deployed its own copy of the program to Devnet (program `WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB`), created its own `WhirlpoolsConfig`, a 0.30% fee tier, a practice stablecoin **scUSDC**, and a SOL/scUSDC pool seeded with about **50 Devnet SOL** and 7,500 scUSDC between 100 and 225 scUSDC per SOL. You trade and provide liquidity against that pool.\n\nThis is Sol.College's **flagship** lesson: one real production protocol, end to end. The pool also pays a liquidity reward: **1 scUSDC per second**, shared by every position that is in range, from a funded reward vault. The browser app is driven entirely by the official **`@orca-so/whirlpools-sdk`** (0.22.0), so the code you read is the code you would ship.",
+ "app_note": "A static Next.js app in the fork (`examples/ts-sdk/solcollege-devnet`). All transactions come from the official **@orca-so/whirlpools-sdk 0.22.0 (+ @orca-so/common-sdk 0.7.1, @coral-xyz/anchor 0.32.1, @solana/web3.js 1.98.4)**: `WhirlpoolContext.withProvider(provider, undefined, undefined, undefined, PROGRAM_ID)` points the SDK at this deployment instead of Orca's, and `walletStandardToAnchor()` adapts a Wallet Standard wallet (Phantom, Solflare, Backpack) to the Anchor `Wallet` the SDK expects. Versions are pinned in `package.json`. The program is upstream code with one off-by-default Cargo feature, `solcollege-devnet`, that swaps in this deployment's program id and admin key (Orca's own `whirLb…` id is already live on Devnet).",
  "try_steps": [
   {
-   "do": "Get about 0.3 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; use faucet.solana.com). Open [the app](/dapps/orca-whirlpools/).",
-   "see": "The **SOL / scUSDC pool** card: price around 147–150 scUSDC per SOL, active liquidity, current tick (about −19140) and Fee 0.3%, with links to the program, config and pool on Explorer."
+   "do": "Get about 0.3 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; faucet.solana.com). Open [the app](/dapps/orca-whirlpools/).",
+   "see": "The **SOL / scUSDC pool** card: price about 146 scUSDC per SOL, active liquidity, current tick (about −19250), Fee 0.3% and **Liquidity reward: 1 scUSDC / second, shared by in-range positions**. The footer says the page is powered by @orca-so/whirlpools-sdk 0.22.0."
   },
   {
    "do": "Press **Connect Wallet** and choose Phantom.",
-   "see": "Your address appears in green and three cards appear: Swap, Provide concentrated liquidity, Your positions."
+   "see": "Three cards appear: Swap, Provide concentrated liquidity, Your positions in this pool."
   },
   {
    "do": "In **1 · Swap** keep **SOL → scUSDC**, type `0.05` and press **Swap (1% slippage)**. Approve.",
-   "see": "One transaction holding `swap_v2` (plus wSOL wrap/unwrap and associated token account creation). The status turns green, 'confirmed · view transaction', and the price ticks down slightly because you sold SOL into the pool.",
+   "see": "`swapQuoteByInputToken` quotes off-chain, `pool.swap(quote)` builds one transaction: wSOL wrap, `swap` with your 1% `other_amount_threshold`, unwrap. Status turns green with the signature.",
    "ran": [
     [
      "Hosted app: Swap 0.05 SOL → scUSDC",
-     "2SSN9hHGruAZtDzj6rhTtKMz51RXmdrBjVRFw1KzsXCAjCotaz8G3rGKBkN1GCu7pFCgPceg69XXuphPviQQTPQS"
+     "4rPsVraqfmmR7L5FfuA3z1G3Td6fatsGDAfjJnWn595EbNzTh6zyEEjpSJ9A34h4nKyqugbzz3dxaStoUhhXjxV6"
     ]
    ]
   },
   {
    "do": "Switch to **scUSDC → SOL**, type `2` and swap again.",
-   "see": "The reverse `swap_v2`: 2 scUSDC in, about 0.0135 SOL out. Price ticks back up.",
+   "see": "The reverse swap: about 0.0137 SOL out.",
    "ran": [
     [
      "Hosted app: Swap 2 scUSDC → SOL",
-     "2biSRiV1NDGKNxG77MPKmPFb1EyuaG8iD3TNK4ztXVB5GUe3hbvBcPShSmENfUc6fVB7joeMFhba6C6DYqWPChb2"
+     "4KmQ5XXny8LaMA24JYPn4SUmQxLw1szpSeXu8imCHJHWou57xjAa5oagwCEzQA8odzhXs2WH8E8DBCttEVwmBfTv"
     ]
    ]
   },
   {
    "do": "In **2 · Provide concentrated liquidity** type `0.02` and press **Open position**. Approve.",
-   "see": "A transaction that mints a **position NFT** (`open_position_with_token_extensions`) and deposits SOL plus the matching scUSDC (`increase_liquidity_v2`) for the range current price ±10%. The position appears under **3 · Your positions** with its tick bounds and liquidity `L`.",
+   "see": "`pool.openPosition(lower, upper, quote)`: `open_position` mints a position NFT and `increase_liquidity_by_token_amounts_v2` deposits SOL plus the matching scUSDC for price ±10%, with min/max √price bounds from the quote. The position appears under **3 · Your positions** with ticks, L, fees owed and rewards owed.",
    "ran": [
     [
-     "Hosted app: Open position ±10% with 0.02 SOL; listed as ticks −20224…−18176",
-     "bqivf6JWKhh3fmNxNQtJfzfHW9cvf2dHmBZD2K43a8csGMrq5aBZiJ3SmxojrETq3a81b5pg3R719zuJBryH3YZ"
+     "Hosted app: Open position ±10% with 0.02 SOL",
+     "2A3ihQH3qYivZNjhNX66hTv9RPWR4zs4GgGn5bf3dMK3xG2kPeNLoAonBjKwzAjgdG4hgMxdJNJVANumxVBvZEzx"
     ]
    ]
   },
   {
-   "do": "Make one more swap in either direction, then press **Harvest fees** on your position.",
-   "see": "`update_fees_and_rewards` then `collect_fees_v2`: the share of the 0.30% fee your liquidity earned on swaps that crossed your range lands in your wallet.",
+   "do": "Wait 20 seconds and reload. Watch **Rewards owed** grow, then press **Harvest fees + rewards**.",
+   "see": "Rewards owed rises by your share of 1 scUSDC/s every second (the quote uses the cluster clock). Harvest sends one transaction: `update_fees_and_rewards`, `collect_fees_v2`, `collect_reward_v2`.",
    "ran": [
     [
-     "Hosted app: Harvest fees",
-     "5KSYyNz31X4YT4Sa7Y8fR3hUYhFqink6j3ENoND6yMDJYR5fhsdcXv8VrdJtbSpSaKNXSkvRXgzyj5e7uAo3BjsP"
+     "Hosted app: Harvest fees + rewards",
+     "3t3y9rhKtCkGcGZ7y31N1F7CttXbfE3k2VScKuuKdW5VvUPR1hFiWtqewoYA5PCSuv5aybGYWLmZcT1DAnz7UC3N"
     ]
    ]
   },
   {
-   "do": "Try to swap `0`.",
-   "see": "The app refuses before anything is signed: 'Enter an amount greater than 0'.",
-   "ran_note": "Checked in the hosted app; no transaction is sent."
+   "do": "Type `50` in **Percent of liquidity to remove** and press **Remove liquidity**. Then do it again with `100`.",
+   "see": "`decreaseLiquidityQuoteByLiquidityWithParams` + `position.decreaseLiquidity(quote)`: tokens return to your wallet and L halves, then drops to 0. The position still exists and can still collect rewards.",
+   "ran": [
+    [
+     "Hosted app: Remove 50% liquidity",
+     "49W6gzXjJ4SNB5CHMrz1XbpaY5NB9E83VtiBLFfzEe4S4hsL4bHiYt2L3S6KJoouarp39b3oRQX6vmiqghkUgg7G"
+    ],
+    [
+     "Hosted app: Remove 100% liquidity",
+     "igdbEJWr7hvcTfM21HryFxiCVmkKhhFidPVdjDArxrtczxnJdFW5xTVLF5DhYW89vMksa4n5qk1sQPpGvsys2W3"
+    ]
+   ]
+  },
+  {
+   "do": "Press **Close position**.",
+   "see": "`pool.closePosition(address, slippage)`: collects anything still owed, burns the NFT and deletes the Position account, refunding its rent. The list is empty.",
+   "ran": [
+    [
+     "Hosted app: Close position",
+     "26YUWjUgw4iTZD7Q72CD1Di2k26cZFcB2HLXWMRPwXZyg17PnFggSD9LNq23PUXwGHHdvjxVpj7s3rmHn7wjdEdB"
+    ]
+   ]
+  },
+  {
+   "do": "Try to swap `0`, remove `0` %, and remove from an empty position.",
+   "see": "Each is refused before anything is signed.",
+   "ran_note": "Checked in the app; no transaction is sent."
   }
  ],
- "diagram": "program  WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB  (upgrade authority = Sol.College admin BP1uw…)\n\nWhirlpoolsConfig  31V55P1i…   fee / protocol-fee / reward authorities, default protocol fee 3%\n  └─ FeeTier PDA [\"fee_tier\", config, 64]               tick spacing 64 → 0.30% default fee\n  └─ Whirlpool PDA [\"whirlpool\", config, SOL, scUSDC, 64]   7FsZHheB…\n        sqrt_price (Q64.64)   tick_current_index   liquidity (active)   fee_growth_global_a/b\n        token_vault_a (SOL)  token_vault_b (scUSDC)\n        ├─ TickArray PDAs [\"tick_array\", whirlpool, start_tick]   88 ticks each: liquidity_net, fee_growth_outside\n        └─ Position PDA [\"position\", position_mint]   tick_lower, tick_upper, liquidity, fee checkpoints\n              position NFT (Token-2022 mint, 1 supply) in the owner's wallet = the right to manage it\n\nswap_v2:     user ATA ─▶ vault_in;  price walks tick → tick inside tick arrays;  vault_out ─▶ user ATA\nopen + increase_liquidity: user ATAs ─▶ vaults, position.liquidity += L, ticks at both bounds updated\ncollect_fees_v2: vaults ─▶ owner ATAs  (fee_growth_inside × liquidity since last checkpoint)",
+ "diagram": "program  WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB  (upgrade authority = Sol.College admin BP1uw…)\n\nWhirlpoolsConfig  31V55P1i…   fee / protocol-fee / reward authorities, default protocol fee 3%\n  └─ FeeTier PDA [\"fee_tier\", config, 64]               tick spacing 64 → 0.30% default fee\n  └─ Whirlpool PDA [\"whirlpool\", config, SOL, scUSDC, 64]   7FsZHheB…\n        sqrt_price (Q64.64)   tick_current_index   liquidity (active)   fee_growth_global_a/b\n        token_vault_a (SOL)  token_vault_b (scUSDC)\n        ├─ TickArray PDAs [\"tick_array\", whirlpool, start_tick]   88 ticks each: liquidity_net, fee_growth_outside\n        reward_infos[3]: mint, vault, authority, emissions_per_second_x64, growth_global_x64\n        └─ Position PDA [\"position\", position_mint]   tick_lower, tick_upper, liquidity, fee checkpoints\n              position NFT (Token-2022 mint, 1 supply) in the owner's wallet = the right to manage it\n\nswap_v2:     user ATA ─▶ vault_in;  price walks tick → tick inside tick arrays;  vault_out ─▶ user ATA\nopen + increase_liquidity: user ATAs ─▶ vaults, position.liquidity += L, ticks at both bounds updated\ncollect_fees_v2: vaults ─▶ owner ATAs  (fee_growth_inside × liquidity since last checkpoint)\ninitialize_reward_v2 → reward vault B43arQow… ; set_reward_emissions_v2 (vault ≥ 1 day of emissions)\ncollect_reward_v2: reward vault ─▶ owner ATA  (reward_growth_inside × liquidity since checkpoint)\ndecrease_liquidity_v2: vaults ─▶ owner ATAs, position.liquidity −= L ;  close_position: only when L = 0 and nothing owed",
  "accounts": [
   [
    "WhirlpoolsConfig",
@@ -73,7 +97,17 @@
   [
    "Whirlpool",
    "`[\"whirlpool\", config, mint_a, mint_b, tick_spacing u16 LE]`",
-   "sqrt_price, current tick, active liquidity, fee growth, vault addresses. Mints must be ordered (mint_a < mint_b)."
+   "sqrt_price, current tick, active liquidity, fee growth, vault addresses, and `reward_infos[3]`. Mints must be ordered (mint_a < mint_b)."
+  ],
+  [
+   "WhirlpoolRewardInfo (×3, inside the pool)",
+   "fields of the Whirlpool account",
+   "mint, vault, emissions_per_second_x64 (Q64.64 tokens/s) and growth_global_x64 (rewards per unit of liquidity). Slot 0 here: scUSDC, vault `B43arQow…`, 1 scUSDC/s. The pool's reward authority is stored in reward_infos[0].extension."
+  ],
+  [
+   "Reward vault",
+   "keypair token account owned by the Whirlpool PDA",
+   "Holds the scUSDC to be emitted; must cover one day at the current rate before emissions can be set."
   ],
   [
    "Token vaults",
@@ -88,12 +122,12 @@
   [
    "Position",
    "`[\"position\", position_mint]`",
-   "Range (tick_lower, tick_upper), liquidity, fee/reward checkpoints"
+   "Range (tick_lower, tick_upper), liquidity, fee checkpoints and owed amounts, and `reward_infos[3]` (growth_inside_checkpoint, amount_owed). Closing deletes it and refunds rent."
   ],
   [
    "Position NFT",
-   "Token-2022 mint (keypair), supply 1",
-   "Whoever holds it can add/remove liquidity, collect fees and close the position"
+   "mint (keypair), supply 1: classic SPL via `openPosition` (SDK) or Token-2022 via `open_position_with_token_extensions`",
+   "Whoever holds it can add/remove liquidity, collect fees and rewards and close the position"
   ]
  ],
  "instructions": [
@@ -204,6 +238,68 @@
     "Swaps never touch positions. They bump `fee_growth_global` on the pool and `fee_growth_outside` on crossed ticks.",
     "`update_fees_and_rewards` computes fee growth *inside* your range since your last checkpoint × your liquidity; `collect_fees_v2` transfers that amount from the vaults to you. Our student-1 position collected 41,300 lamports after a 2 SOL swap crossed its range."
    ]
+  },
+  {
+   "name": "`initialize_reward_v2` + `set_reward_emissions_v2`: liquidity mining as growth counters",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/instructions/v2/initialize_reward.rs",
+     "a": 9,
+     "b": 60,
+     "note": "reward_authority check, vault creation"
+    },
+    {
+     "path": "programs/whirlpool/src/instructions/v2/set_reward_emissions.rs",
+     "a": 25,
+     "b": 48,
+     "note": "one-day vault check"
+    },
+    {
+     "path": "programs/whirlpool/src/manager/whirlpool_manager.rs",
+     "a": 7,
+     "b": 48,
+     "note": "growth per unit of liquidity"
+    }
+   ],
+   "steps": [
+    "A pool has three reward slots. `initialize_reward_v2` fills one with a mint and creates its vault, a token account owned by the Whirlpool PDA. Only `whirlpool.reward_authority()` may call it; another signer gets `ConstraintAddress` 2012 on `reward_authority` (recorded under Proof).",
+    "`set_reward_emissions_v2` sets `emissions_per_second_x64`, tokens per second in Q64.64. Before accepting it the program checks the vault holds one day of emissions (`DAY_IN_SECONDS × rate`); an empty vault gives `RewardVaultAmountInsufficient` 6027. We funded 10,000,000 scUSDC, then set 1 scUSDC/s = `1_000_000n << 64n`.",
+    "No transfer happens per second. On every pool update `next_whirlpool_reward_infos` adds `elapsed × emissions / active_liquidity` to `growth_global_x64`. Only in-range liquidity is in the denominator, so only in-range positions earn."
+   ]
+  },
+  {
+   "name": "`collect_reward_v2`: a position's share, read back",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/instructions/v2/collect_reward.rs",
+     "a": 58,
+     "b": 139
+    }
+   ],
+   "steps": [
+    "`update_fees_and_rewards` computes reward growth inside the position's range since its checkpoint × its liquidity and adds it to `reward_infos[i].amount_owed`; `collect_reward_v2` transfers that from the reward vault to the owner.",
+    "student-2's ±5% position collected 0.630091 scUSDC; the SDK script's position collected 59,068 base units, a little more than its quote of 53,161 a few seconds earlier, because rewards keep accruing until the transaction lands. Quote with the cluster clock (Clock sysvar), not the browser clock."
+   ]
+  },
+  {
+   "name": "`decrease_liquidity_v2` and `close_position`: leaving cleanly",
+   "refs": [
+    {
+     "path": "programs/whirlpool/src/instructions/v2/decrease_liquidity.rs",
+     "a": 25,
+     "b": 151
+    },
+    {
+     "path": "programs/whirlpool/src/instructions/close_position.rs",
+     "a": 35,
+     "b": 52
+    }
+   ],
+   "steps": [
+    "`decrease_liquidity_v2` converts an L amount back into SOL and scUSDC at the current price and range, checks them against your minimums (slippage) and transfers them from the vaults. Asking for more L than the position has fails with `LiquidityUnderflow` 6015 (0x177f); this program's pinocchio fast path skips the Anchor error log, so the explorer shows only the hex code.",
+    "Removing liquidity does not stop a position from owning what it already earned: student-2 removed 100% and still collected 0.157872 scUSDC of rewards when closing.",
+    "`close_position` refuses while liquidity, fees owed or rewards owed are non-zero (`ClosePositionNotEmpty` 6005, recorded). The SDK's `pool.closePosition` therefore bundles decrease + collect fees + collect rewards + close, burns the NFT and refunds the Position account's rent."
+   ]
   }
  ],
  "innovation": {
@@ -237,46 +333,84 @@
  },
  "frontend": [
   {
-   "title": "Point the official SDK at a different deployment",
+   "title": "Pin the SDK stack and point it at your program",
    "refs": [
     {
-     "path": "examples/ts-sdk/solcollege-devnet/app/deployment.ts",
+     "path": "examples/ts-sdk/solcollege-devnet/app/orca-sdk.ts",
      "a": 1,
-     "b": 12
+     "b": 55,
+     "note": "imports, wallet adapter, WhirlpoolContext"
     }
    ],
    "steps": [
-    "`WhirlpoolDeployment.custom(PROGRAM_ID, CONFIG)` is all it takes: every SDK call derives PDAs and targets instructions from this pair. Passing it as `whirlpoolDeployment` is the only difference between this app and one that trades on Orca mainnet."
+    "`package.json` pins `@orca-so/whirlpools-sdk` 0.22.0 with its peers `@orca-so/common-sdk` 0.7.1, `@coral-xyz/anchor` 0.32.1, `@solana/web3.js` 1.98.4 and `@solana/spl-token` 0.4.14.",
+    "`WhirlpoolContext.withProvider(provider, undefined, undefined, undefined, PROGRAM)` is the one line that makes the SDK talk to our program instead of Orca's `whirLb…`. Every PDA (`PDAUtil.getWhirlpool`, `getPosition`, tick arrays) is derived from that program id.",
+    "`walletStandardToAnchor()` serializes each transaction, asks the wallet to sign it through Wallet Standard `solana:signTransaction`, and deserializes it back, so any modern wallet works without a wallet-adapter dependency."
    ]
   },
   {
-   "title": "Build with a no-op signer, sign once in the wallet",
+   "title": "Read pool state, fees owed and rewards owed",
    "refs": [
     {
-     "path": "examples/ts-sdk/solcollege-devnet/app/page.tsx",
-     "a": 84,
-     "b": 117
+     "path": "examples/ts-sdk/solcollege-devnet/app/orca-sdk.ts",
+     "a": 68,
+     "b": 114
     }
    ],
    "steps": [
-    "Instructions are built with `createNoopSigner(wallet address)`; the same instance must also be the fee payer or Kit reports 'multiple distinct signers'.",
-    "`buildTransaction` from `@orca-so/tx-sender` simulates to set the compute-unit limit and adds a priority fee, then the wallet signs via `modifyAndSignTransactions`.",
-    "The app sends the signed bytes itself and polls `getSignatureStatuses`, resending every 4 s, so it works on the public Devnet RPC without websockets."
+    "`client.getPool(POOL, IGNORE_CACHE).getData()` returns the decoded Whirlpool: `sqrtPrice` → `PriceMath.sqrtPriceX64ToPrice(sqrtPrice, 9, 6)`, and `rewardInfos[0].emissionsPerSecondX64.shrn(64)` gives the reward rate.",
+    "`getAllPositionAccountsByOwner` finds the wallet's positions (classic and Token-2022 NFTs). `collectFeesQuote` and `collectRewardsQuote` compute what each is owed off-chain, from the same growth counters the program uses; `timeStampInSeconds` comes from the Clock sysvar."
    ]
   },
   {
-   "title": "Swap, open position and harvest are three SDK calls",
+   "title": "Every action is an SDK TransactionBuilder",
    "refs": [
     {
-     "path": "examples/ts-sdk/solcollege-devnet/app/page.tsx",
-     "a": 119,
-     "b": 141
+     "path": "examples/ts-sdk/solcollege-devnet/app/orca-sdk.ts",
+     "a": 116,
+     "b": 167
     }
    ],
    "steps": [
-    "`swapInstructions(rpc, { inputAmount, mint }, POOL, { slippageToleranceBps: 100, ... })` quotes off-chain with the WASM core and returns ready instructions including wSOL wrapping.",
-    "`openPositionInstructions(..., price × 0.9, price × 1.1, ...)` turns prices into tick bounds aligned to spacing 64, creates any missing tick arrays and caps deposits by your max amounts.",
-    "`harvestPositionInstructions` bundles `update_fees_and_rewards` and `collect_fees_v2`."
+    "Swap: `swapQuoteByInputToken(pool, inputMint, amount, 1%, …)` → `pool.swap(quote)`.",
+    "Open: `increaseLiquidityQuoteByInputTokenWithParamsUsingPriceDeviation(…)` gives `tokenMaxA/B` plus `minSqrtPrice/maxSqrtPrice`; `pool.openPosition(lower, upper, quote)` needs all four (a quote without the price bounds fails on-chain with `PriceSlippageOutOfBounds` 6069, which we hit while building the script).",
+    "Harvest: `position.collectFees(true)` and `position.collectRewards()` are merged with `addInstruction(r.compressIx(false))` so the user signs once.",
+    "Remove: `decreaseLiquidityQuoteByLiquidityWithParams` → `position.decreaseLiquidity(quote)`. Close: `pool.closePosition(address, slippage)`."
+   ]
+  },
+  {
+   "title": "Sign, send and confirm without websockets",
+   "refs": [
+    {
+     "path": "examples/ts-sdk/solcollege-devnet/app/orca-sdk.ts",
+     "a": 171,
+     "b": 194
+    },
+    {
+     "path": "examples/ts-sdk/solcollege-devnet/app/page.tsx",
+     "a": 71,
+     "b": 111,
+     "note": "buttons → SDK builders"
+    }
+   ],
+   "steps": [
+    "`builder.build()` returns the transaction plus extra signers (the new position mint keypair when opening). The wallet signs first, then the extra signers, exactly as the SDK's own `buildAndExecute` does.",
+    "The app sends the raw bytes and polls `getSignatureStatuses`, re-sending every 4 s, so it works on the public Devnet RPC. Reads are refreshed again at 6 s and 15 s because some RPCs lag behind 'confirmed'."
+   ]
+  },
+  {
+   "title": "The newer Kit SDK, for comparison",
+   "refs": [
+    {
+     "path": "scripts/solcollege-devnet/bootstrap.mjs",
+     "a": 1,
+     "b": 40,
+     "note": "Kit SDK imports"
+    }
+   ],
+   "steps": [
+    "The admin and lifecycle scripts use `@orca-so/whirlpools` 8.0.1 (Solana Kit, Rust core compiled to WASM): `WhirlpoolDeployment.custom(PROGRAM_ID, CONFIG)` plays the role of `WhirlpoolContext` there, and `swapInstructions` / `openPositionInstructions` / `harvestPositionInstructions` / `decreaseLiquidityInstructions` / `closePositionInstructions` return plain instructions.",
+    "Same program, same accounts, two SDK generations: compare `scripts/solcollege-devnet/sdk-lifecycle.mjs` (whirlpools-sdk) with the `lifecycle` step of `bootstrap.mjs` (Kit)."
    ]
   }
  ],
@@ -329,22 +463,64 @@
    "expect": "Your own config, fee tier, mint and pool, plus a log of signatures like ours. Budget ≈ 14 SOL for program rent plus whatever liquidity you seed.",
    "hint": "Delete `state.json` to start a new config without redeploying the program.",
    "approach": "See `docs/solcollege-devnet.md` in the fork for the exact toolchain (Agave 2.3.13, platform-tools v1.48, anchor-lang 0.32.1)."
+  },
+  {
+   "title": "Predict your reward rate",
+   "steps": [
+    "Open a ±10% position, note its L and the pool's active liquidity on the stats card.",
+    "Predict scUSDC per second for your position, wait 60 s, reload and compare with Rewards owed."
+   ],
+   "expect": "≈ 1 scUSDC/s × L_you / L_active (both shown in the app). Your share is tiny next to the 50 SOL seed, so expect a few thousandths of an scUSDC per second.",
+   "hint": "Rewards are split by share of active liquidity, exactly like fees.",
+   "approach": "growth_global_x64 increases by elapsed × emissions / L_active; your owed amount is that growth × L_you."
+  },
+  {
+   "title": "Reproduce a rejection",
+   "steps": [
+    "Read `set_reward_emissions.rs` L25–48 and the recorded failed transaction with the empty vault.",
+    "Compute the minimum vault balance for 0.5 scUSDC/s."
+   ],
+   "expect": "86,400 s × 0.5 scUSDC = 43,200 scUSDC (43,200,000,000 base units); anything less gives RewardVaultAmountInsufficient 6027.",
+   "hint": "DAY_IN_SECONDS × emissions_per_second.",
+   "approach": "The check uses checked_mul_shift_right(DAY_IN_SECONDS, emissions_per_second_x64) against vault.amount."
+  },
+  {
+   "title": "Run the whole lifecycle from Node with the official SDK",
+   "steps": [
+    "Clone the fork at the pinned commit, `cd scripts/solcollege-devnet && npm install`.",
+    "Create a practice keypair, fund it with ~0.2 Devnet SOL, then `KEYPAIR=your.json node sdk-lifecycle.mjs`."
+   ],
+   "expect": "Seven signatures: swap, open, swap back, collect fees, collect rewards, decrease 50%, close, and `closed: true` for the Position account.",
+   "hint": "The script reads the RPC from your Solana CLI config; set it to Devnet.",
+   "approach": "Each step logs its SDK call and quote to logs/whirlpools-sdk-*.jsonl; compare quotes with the token balance changes on Explorer."
+  },
+  {
+   "title": "Extend it: add a second reward or a new pool",
+   "steps": [
+    "Reward: slot 1 with your own mint needs initialize_reward_v2 (reward authority = the admin) and a funded vault; the app already lists rewardOwed[1] in collectRewardsQuote.",
+    "Pool: a SOL/scUSDC pool with tick spacing 8 needs initialize_fee_tier(8) on the same config first."
+   ],
+   "expect": "Reward: a second rate line and a second reward collected on harvest. Pool: a new Whirlpool PDA (different tick spacing seed) with the fee tier's default fee.",
+   "hint": "Only the admin/reward authority keys can do these on this deployment; on your own redeploy you are the admin.",
+   "approach": "Program, config and SDK context stay the same; only new accounts and one new POOL constant in the app change."
   }
  ],
- "not_covered": "Exercised end to end: config, fee tier, pool creation, seed liquidity, swaps both ways, opening a position and harvesting fees (script and hosted UI), plus two on-chain rejections. Not exercised: decrease liquidity / close position, rewards (initialize_reward, set_reward_emissions), Token-2022 pools and token badges, adaptive-fee tiers, position bundles, lock_position and two-hop swaps.",
+ "not_covered": "Exercised end to end: deploy, config, fee tier, practice mint, pool, seed liquidity, swaps both ways, open position, fee harvest, liquidity rewards (initialize, fund, set emissions, earn, claim), remove liquidity (50% and 100%) and close position, from two scripts (Kit SDK and @orca-so/whirlpools-sdk) and the hosted UI, plus seven on-chain rejections. Not exercised yet: Token-2022 pools and token badges, adaptive-fee tiers, position bundles, lock_position, reposition_liquidity_v2 and two-hop swaps.",
  "path_order": 17,
  "path_stage": 3,
  "difficulty": "Advanced",
- "time": "90 min",
+ "time": "150 min",
  "objectives": [
   "Explain how a Whirlpool stores price (√P, Q64.64), ticks and active liquidity, and derive its PDA.",
-  "Provide liquidity in a chosen price range, read the position back, and harvest the fees it earned.",
-  "Trace a swap through the tick-crossing loop and the slippage check, using real Devnet signatures."
+  "Drive swap, open position, harvest fees and rewards, remove liquidity and close from a browser through @orca-so/whirlpools-sdk pointed at a custom program ID.",
+  "Explain how fees and liquidity rewards accrue as growth per unit of liquidity and reach a position, and why a reward needs a funded vault.",
+  "Trace a swap through the tick-crossing loop and the slippage check, and read seven rejected transactions back to the program code that refused them.",
+  "Extend the deployment: add a reward, a second pool or a new app action, and know which pieces (program, config, SDK context, app) each change touches."
  ],
  "prereqs": [
   "Phantom on Devnet with about 0.3 practice SOL.",
   "Comfort with SPL tokens and associated token accounts, PDAs and CPIs (Stage 1–2 of the [learning path](/lessons/path/)).",
-  "Optional for the reset exercise: Rust, Agave CLI 2.3.x and Node 20+."
+  "Optional for the build exercises: Node 20+, and Rust + Agave CLI 2.3.x for a redeploy."
  ],
  "concepts": [
   "pda",
@@ -360,23 +536,27 @@
   "fixed-point",
   "slippage",
   "fees",
-  "upgradeable-program"
+  "upgradeable-program",
+  "rewards",
+  "liquidity-mining",
+  "sdk",
+  "wallet-standard"
  ],
  "build": {
   "dir": "programs/whirlpool",
   "anchor": "0.32.1",
   "test": "cargo test --lib (691 tests)",
-  "note": "anchor-lang 0.32.1, solana-program 2.2.1, host Rust 1.86.0 (rust-toolchain.toml). Built with cargo-build-sbf from Agave 2.3.13 (platform-tools v1.48): `cargo-build-sbf --features solcollege-devnet`. On-chain bytes match the build (sha256 cc58d486c549508e0632cdc4ceed465188fe57d7a30520194b642a7a901a9d72). App: `examples/ts-sdk/solcollege-devnet`, `npm install && npx next build`."
+  "note": "anchor-lang 0.32.1, solana-program 2.2.1, host Rust 1.86.0 (rust-toolchain.toml). Built with cargo-build-sbf from Agave 2.3.13 (platform-tools v1.48): `cargo-build-sbf --features solcollege-devnet`. On-chain bytes match the build (sha256 cc58d486c549508e0632cdc4ceed465188fe57d7a30520194b642a7a901a9d72). App: `examples/ts-sdk/solcollege-devnet` (@orca-so/whirlpools-sdk 0.22.0 (+ @orca-so/common-sdk 0.7.1, @coral-xyz/anchor 0.32.1, @solana/web3.js 1.98.4), versions pinned), `npm install && npx next build`. Scripts: `scripts/solcollege-devnet` (`node bootstrap.mjs lifecycle`, `KEYPAIR=… node sdk-lifecycle.mjs`)."
  },
  "functional": "full",
- "content_version": "2026-11-30.1",
+ "content_version": "2026-11-30.2",
  "content_review": "2026-11-30",
  "content_owner": "Sol.College curriculum",
- "student_outcome": "Swap on a real concentrated-liquidity pool, open a ranged position and harvest its fees on Devnet, and explain from the program source why only in-range liquidity earns and how slippage is enforced.",
- "delivery": "Browser practice + evidence inspection + optional local redeploy",
+ "student_outcome": "Run the whole position lifecycle on a real concentrated-liquidity pool on Devnet (swap, open, harvest fees and rewards, remove, close) through the official Orca SDK, and explain from the program source how price, ticks, fees and rewards are accounted and why each rejected transaction fails.",
+ "delivery": "Browser practice + SDK code reading + evidence inspection + optional local build and redeploy",
  "track": "application-lab",
  "assessment": {
-  "purpose": "Determine whether the student understands ranged liquidity, how swaps cross ticks, how fees reach positions, and how slippage is enforced.",
+  "purpose": "Determine whether the student understands ranged liquidity, how swaps cross ticks, how fees and rewards reach positions, how a position is exited, and how the SDK maps to program instructions.",
   "criteria": [
    {
     "id": "c1",
@@ -413,11 +593,38 @@
     "support": "Distinguishes after a prompt.",
     "independent": "Only signatures from their own wallet count; the Proof list is Sol.College's historical run.",
     "misconception": "Any successful signature on the lesson page counts as my mastery."
+   },
+   {
+    "id": "c5",
+    "title": "Explains rewards",
+    "question": "Why did student-2 need a funded vault before emissions could start, and why does an out-of-range position earn no rewards?",
+    "not_yet": "Thinks rewards are minted or paid per second by a crank.",
+    "support": "Correct after reading set_reward_emissions.rs and whirlpool_manager.rs.",
+    "independent": "The vault must hold one day of emissions (RewardVaultAmountInsufficient otherwise); growth_global_x64 grows by emissions / active liquidity, so only in-range liquidity accrues.",
+    "misconception": "Rewards are split by deposit size across all positions."
+   },
+   {
+    "id": "c6",
+    "title": "Exits a position correctly",
+    "question": "What has to be true before close_position succeeds, and what does the SDK do to make that true?",
+    "not_yet": "Tries to close with liquidity left and is surprised by 6005.",
+    "support": "Finds the is_position_empty check after a hint.",
+    "independent": "Liquidity 0 and nothing owed; pool.closePosition bundles decrease, collect fees, collect rewards and close, then burns the NFT and refunds rent.",
+    "misconception": "Closing a position forfeits unclaimed rewards."
+   },
+   {
+    "id": "c7",
+    "title": "Maps SDK calls to instructions",
+    "question": "Which program instructions does the app send when you press Harvest fees + rewards, and which SDK calls produce them?",
+    "not_yet": "Names only the button.",
+    "support": "Correct after opening the transaction on Explorer.",
+    "independent": "update_fees_and_rewards, collect_fees_v2, collect_reward_v2, from position.collectFees(true) + position.collectRewards() merged into one TransactionBuilder.",
+    "misconception": "The SDK calls a server API."
    }
   ]
  },
  "learning_loop": {
-  "objective": "Explain why concentrated liquidity earns only in range — then prove it by opening and harvesting your own position.",
+  "objective": "Explain where a position's fees and rewards come from and how it exits — then prove it by running the full lifecycle in your own wallet.",
   "predict_question": "You open a position covering 130–175 scUSDC per SOL with the pool at 147. Then someone sells SOL until the price is 120. Which statement is true afterwards?",
   "predict_options": [
    {
@@ -435,7 +642,7 @@
   ],
   "predict_answer": "sol",
   "predict_why": "Selling SOL pushes the price down through your range; along the way your scUSDC is swapped for SOL. Below 130 the position is 100% SOL and inactive: its liquidity is removed from the active total when the price crosses its lower tick, so it earns nothing.",
-  "act": "In practical mode: connect a Devnet wallet, swap a little SOL for scUSDC, open a ±10% position, make or wait for a swap, then Harvest. In observation mode: open the recorded student-1 open-position and harvest signatures under Proof and the seed-position transaction.",
+  "act": "In practical mode: connect a Devnet wallet, swap a little SOL for scUSDC, open a ±10% position, wait and watch rewards accrue, harvest fees + rewards, remove 50% then 100%, then close. In observation mode: open the recorded student-2 and SDK-script signatures under Proof.",
   "inspect": [
    {
     "id": "wallet",
@@ -461,6 +668,16 @@
     "id": "fees",
     "label": "Fees harvested",
     "placeholder": "e.g. 2,000 lamports"
+   },
+   {
+    "id": "rewards",
+    "label": "Rewards harvested",
+    "placeholder": "e.g. 0.05 scUSDC"
+   },
+   {
+    "id": "close",
+    "label": "Close signature (short)",
+    "placeholder": "e.g. 26YU…"
    }
   ],
   "explain_question": "Why does storing √P instead of P make the token amounts for a position linear in its liquidity L?",
@@ -468,7 +685,7 @@
  },
  "reference_release": {
   "fork": "https://github.com/Blockchains/whirlpools",
-  "commit": "a32c8134e90061a4604e5c211e18994103da89d4",
+  "commit": "7ff55ed553d61cee8206ae754160a14705cf0696",
   "program": "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB",
   "so_sha256": "cc58d486c549508e0632cdc4ceed465188fe57d7a30520194b642a7a901a9d72",
   "toolchain": {
@@ -477,7 +694,7 @@
    "host_rust": "1.86.0",
    "anchor_lang": "0.32.1",
    "node": "22+",
-   "sdk": "@orca-so/whirlpools 8.0.1"
+   "sdk": "@orca-so/whirlpools-sdk 0.22.0 (+ @orca-so/common-sdk 0.7.1, @coral-xyz/anchor 0.32.1, @solana/web3.js 1.98.4) for the app and sdk-lifecycle.mjs; @orca-so/whirlpools 8.0.1 (Kit) for the admin/bootstrap flow"
   },
   "practice_identities": [
    [
@@ -491,14 +708,27 @@
    [
     "UI tester",
     "2Jtxn5LegYACvU1vjoDwpfZirHC1uE3eBSDXX29QTwff"
+   ],
+   [
+    "student-2 (lifecycle script)",
+    "86u1HXgkPRxNZAE9sBTTcX71Mod6gCFGpPyecJ5o2hBA"
    ]
   ],
   "reset": "Delete scripts/solcollege-devnet/state.json and run `node bootstrap.mjs bootstrap` for a fresh config/pool/seed; update app/deployment.ts and rebuild. The program does not need redeploying.",
   "backlog": [
-   "Add decrease-liquidity / close-position buttons and a range picker",
-   "Add a rewards emission (initialize_reward) in scUSDC and show accrued rewards",
    "A Token-2022 pool with a transfer-fee mint and token badge",
+   "An adaptive-fee tier and pool",
+   "Position bundles (open_bundled_position) and lock_position",
+   "Two-hop swaps through a second pool",
    "Run the upstream LiteSVM integration suite in CI for the fork"
-  ]
- }
+  ],
+  "reward": {
+   "index": 0,
+   "mint": "8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb",
+   "vault": "B43arQow6Roh9hXZ6wjm5q3S4R18hMjdt3ATSc3N3972",
+   "emissions_per_second": "1 scUSDC",
+   "authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+  }
+ },
+ "flagship": true
 }

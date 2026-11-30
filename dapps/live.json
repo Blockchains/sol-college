@@ -6356,11 +6356,11 @@
   },
   {
     "slug": "orca-whirlpools",
-    "name": "Orca Whirlpools: concentrated-liquidity AMM (orca-so/whirlpools)",
+    "name": "Orca Whirlpools (flagship): full-stack concentrated-liquidity AMM on Devnet",
     "lesson": "/explore/orca-whirlpools/",
     "app": "/dapps/orca-whirlpools/",
     "fork": "https://github.com/Blockchains/whirlpools",
-    "commit": "a32c8134e90061a4604e5c211e18994103da89d4",
+    "commit": "7ff55ed553d61cee8206ae754160a14705cf0696",
     "program": "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB",
     "programs": [
       [
@@ -6368,30 +6368,50 @@
         "WhihafSAUSHCZvRvSXZ1DPAsaKfRZdrt2BgjqZ3pdSB"
       ]
     ],
-    "app_kind": "The fork's own Next.js example (examples/ts-sdk/next), copied to examples/ts-sdk/solcollege-devnet and pointed at this deployment with WhirlpoolDeployment.custom(program, config); static export. Added: pool stats, swap in both directions with an amount field, open a \u00b110% position, list positions and harvest fees. Program logic unchanged; one off-by-default Cargo feature (solcollege-devnet) swaps in this deployment's program id and admin key.",
-    "learn": "A Whirlpool is a PDA [\"whirlpool\", config, mint_a, mint_b, tick_spacing] that stores price as sqrt_price in Q64.64 and the liquidity active at the current tick. Liquidity providers mint a position NFT covering a tick range; swaps walk the price across initialized ticks in tick arrays, applying the 0.30% fee per step and accruing it to fee_growth_global, which positions read back as owed fees.",
+    "app_kind": "Static Next.js app in the fork (examples/ts-sdk/solcollege-devnet). Every transaction is built by the official @orca-so/whirlpools-sdk 0.22.0 (+ @orca-so/common-sdk 0.7.1, @coral-xyz/anchor 0.32.1, @solana/web3.js 1.98.4), pointed at this program with WhirlpoolContext.withProvider(provider, \u2026, programId); a small adapter turns a Wallet Standard account into the Anchor Wallet the SDK expects. Actions: swap both ways, open a \u00b110% position, harvest fees + scUSDC liquidity rewards, remove any % of liquidity, close the position. Pool stats show the live reward rate. Program logic is upstream; one off-by-default Cargo feature (solcollege-devnet) swaps in this deployment's program id and admin key.",
+    "learn": "A Whirlpool is a PDA [\"whirlpool\", config, mint_a, mint_b, tick_spacing] that stores price as sqrt_price in Q64.64 and the liquidity active at the current tick. Liquidity providers mint a position NFT covering a tick range; swaps walk the price across initialized ticks in tick arrays, applying the 0.30% fee per step and accruing it to fee_growth_global, which positions read back as owed fees. Liquidity rewards work the same way: emissions per second (Q64.64) accrue to reward_infos[i].growth_global_x64 per unit of active liquidity, and each position reads its share back with collect_reward_v2. Removing liquidity returns tokens without closing; close_position requires liquidity, fees and rewards owed to all be zero.",
     "source": [
       [
         "programs/whirlpool/src/instructions/v2/initialize_pool.rs L31-L41 (pool PDA seeds)",
-        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/instructions/v2/initialize_pool.rs#L31-L41"
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/instructions/v2/initialize_pool.rs#L31-L41"
       ],
       [
         "programs/whirlpool/src/manager/swap_manager.rs L95-L190 (swap loop: compute_swap per tick step, cross initialized ticks)",
-        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/manager/swap_manager.rs#L95-L190"
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/manager/swap_manager.rs#L95-L190"
       ],
       [
         "programs/whirlpool/src/instructions/v2/swap.rs L136-L148 (slippage threshold check)",
-        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/instructions/v2/swap.rs#L136-L148"
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/instructions/v2/swap.rs#L136-L148"
       ],
       [
         "programs/whirlpool/src/auth/admin.rs L21-L27 (Sol.College admin, solcollege-devnet feature)",
-        "https://github.com/Blockchains/whirlpools/blob/a32c8134e90061a4604e5c211e18994103da89d4/programs/whirlpool/src/auth/admin.rs#L21-L27"
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/auth/admin.rs#L21-L27"
+      ],
+      [
+        "programs/whirlpool/src/instructions/v2/initialize_reward.rs L9-L60 (reward slot + vault, reward_authority check)",
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/instructions/v2/initialize_reward.rs#L9-L60"
+      ],
+      [
+        "programs/whirlpool/src/instructions/v2/set_reward_emissions.rs L25-L48 (vault must hold one day of emissions)",
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/instructions/v2/set_reward_emissions.rs#L25-L48"
+      ],
+      [
+        "programs/whirlpool/src/manager/whirlpool_manager.rs L7-L48 (reward growth per unit of liquidity)",
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/manager/whirlpool_manager.rs#L7-L48"
+      ],
+      [
+        "programs/whirlpool/src/instructions/close_position.rs L35-L52 (close only when empty)",
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/programs/whirlpool/src/instructions/close_position.rs#L35-L52"
+      ],
+      [
+        "examples/ts-sdk/solcollege-devnet/app/orca-sdk.ts (every app action via @orca-so/whirlpools-sdk)",
+        "https://github.com/Blockchains/whirlpools/blob/7ff55ed553d61cee8206ae754160a14705cf0696/examples/ts-sdk/solcollege-devnet/app/orca-sdk.ts"
       ]
     ],
     "flow": "tests/devnet/orca-whirlpools.mjs",
     "log": "tests/devnet/logs/orca-whirlpools-2026-11-30.jsonl",
     "browser_flow": "tests/devnet/wallet_click.py (app: orca)",
-    "browser_log": "tests/devnet/logs/ui-clicks-orca-whirlpools-2026-11-30.jsonl",
+    "browser_log": "tests/devnet/logs/ui-clicks-orca-whirlpools-sdk-2026-11-30.jsonl",
     "verified": "2026-11-30",
     "steps": [
       [
@@ -6439,30 +6459,125 @@
         "2Qry9AP9NtvyKL3FHCty13G53pLPHhXqtky1sQJoDMLisK3rWo3KeHwoDrAToMG8Le1uJNSxLG6Yuwqs7PQFLaaw"
       ],
       [
-        "Hosted app, injected test wallet 2Jtxn5\u2026: Swap 0.05 SOL \u2192 scUSDC",
-        "2SSN9hHGruAZtDzj6rhTtKMz51RXmdrBjVRFw1KzsXCAjCotaz8G3rGKBkN1GCu7pFCgPceg69XXuphPviQQTPQS"
+        "Rejected first: initialize_reward_v2 signed by a non-authority (see Rejected)",
+        "53tjjpjQaRKwmNkanVYWYzpUzbaEUH2Dk5TZYSMNMKy3WTTJiJpyriKUda8KExe8YAzwvA6d4ih5WrHKCGdBHDVX"
+      ],
+      [
+        "initialize_reward_v2: reward slot 0 pays scUSDC, vault B43arQow\u2026",
+        "3UXZABfe2fc8zkGsFDGJ96jCFueCrixuswMJ5H1jYtyQrHQaPBQSvut8SXfZHM664gnGyoEPCBUrhcSKtgDA5AkJ"
+      ],
+      [
+        "Fund the reward vault with 10,000,000 scUSDC",
+        "3USq66F76xQ5v8pMRgUpufA2WbsLt7WaUwDD4F4nKjaKcXsv1omF1RHZUVkgtQr5wkTDzvAEap84N2qxZSyELM6G"
+      ],
+      [
+        "set_reward_emissions_v2: 1 scUSDC per second (emissions_per_second_x64 = 1e6 << 64)",
+        "5gQrJ5hJawgKszPLwesQEBJeWrJmwkrP56hivfAsDAwKJktj8boRUTU5M3gpuwdztxgyRB58o4dEVuRjmFn2ko69"
+      ],
+      [
+        "Fund practice identity student-2 with 1 SOL",
+        "5GjZUboVVVPhFkrUuwvHMi4YWjiVKmCacx2n1oYPBL9JkAkXsfAMRagq7AmiwzrQgvUEUdg8dTHuweTKf3gDhJWs"
+      ],
+      [
+        "student-2 swaps 0.3 SOL \u2192 scUSDC",
+        "5CPee4GPnSuQ5EyKfbHmtRt5XmeL5QUU3zTBUupenGJdgA3P213Nbs4mXQgdK9VJjuDhQPSJGSFEMnNXJYaPNdsR"
+      ],
+      [
+        "student-2 opens a \u00b15% position",
+        "3R4caCcqdnbgHXZxLhoQVuhFsvbvHk8mV8QFxDKgeFCiahEVxhsVamnuhgp1KUqUbN9TFvBPLc8gpQFu7atnRnmH"
+      ],
+      [
+        "Admin swaps 1 SOL through student-2's range",
+        "xbsu2z8p3vYugCvkLBxx8eFvK3VhQF3mZQm16fAirbFTAtMJWG5iXXtG9AcTjaxt3RyjkN64PkJQqVFv8Xagmy4"
+      ],
+      [
+        "student-2 harvests 76,398 lamports of fees + 0.630091 scUSDC of rewards (collect_fees_v2 + collect_reward_v2)",
+        "2TTf8bxxi3aeeWf4hgUuNbfUmeae5ovyfUyP8h6YDcqsUTVedQFT7dipenskZNrouFy1mjwftWFv528s9y43zToH"
+      ],
+      [
+        "student-2 removes 50% of its liquidity (decrease_liquidity_v2)",
+        "3JcbZJnpY5ChuKpNbVsGA31GbZgX73huNvReNTwE7uE9E7yJTakufvXGVjTVLB8KM8Ss2C4PsiySMmXbqYoAvkfG"
+      ],
+      [
+        "student-2 removes the remaining 100%",
+        "4G8VNNvSJ5XPv9jcMJ2sjZSh2zN6cwPrKqZQxFNuHajT2sqggTNnD66H7AQXHaKmCJDs3KNCKQMdNsyGEP7Xawf7"
+      ],
+      [
+        "student-2 closes the position (collects 0.157872 scUSDC of leftover rewards, burns the NFT, deletes the Position account)",
+        "5UThHVwq8DadXbqTpGvqX7tUdcLq3chfazD9Sipk8k61Btyb8s85iZtorMgezA5Uf4Af6iJ7E8mLCM4LMSAPne7w"
+      ],
+      [
+        "@orca-so/whirlpools-sdk 0.22.0 script: swap 0.05 SOL \u2192 scUSDC (swapQuoteByInputToken + pool.swap)",
+        "3wqsbnUCGcXj4X3GtV25BWLn2StsdHsx3FTWY1tM4WRKijPXd4vqSMTQ5XUcPfqpQyCC4mpgbHZRUmTkacs1ePov"
+      ],
+      [
+        "SDK: pool.openPosition \u00b15% with 0.02 SOL (increaseLiquidityQuoteByInputTokenWithParamsUsingPriceDeviation)",
+        "PBoHvNjBxtRg6wVcjsoAyHXfS1adnnMCGoT4HiXJ9DgqPAPRCxwKTxLYFisFDZoz3gkKNk3HsCHCgzYAtmndUJv"
+      ],
+      [
+        "SDK: swap 2 scUSDC \u2192 SOL through the new range",
+        "Jz27A8w17UBtY1aC23zUqAMHGaSYPUB3Wuu7hdDoLz26t1LfSztguD2EUx4bYe1Jtj89KgVibEUAPDcCWzpUxpS"
+      ],
+      [
+        "SDK: position.collectFees(true)",
+        "2JR6d2Acr44nVmDTrJZJXduLCdSjdGYAzSYC25M5SXMZ6mEzAZTkynrVp4WhjUM6G5TkKioEhcp5ZkFHaBSPMjEJ"
+      ],
+      [
+        "SDK: position.collectRewards() \u2192 59,068 scUSDC base units (quote a few seconds earlier: 53,161)",
+        "2iYKvAF2aRYFp6qGJZdhfxdTvnVZrvDobmcyeG4T42w7MPNtGBsdzNYYgA99matu2fFu5TY9hi9XKhUzoXsidCoU"
+      ],
+      [
+        "SDK: position.decreaseLiquidity(50%)",
+        "gmk7ubxXZgwocLKH3JDWmrZQuGGicJbTfDPMhDmMJciCgkBntCZF6BGCWkpUd5wVhxXCT6taL5WSy7MevEfhCzL"
+      ],
+      [
+        "SDK: pool.closePosition (remaining liquidity + rewards, NFT burned, account deleted)",
+        "ZDe2doaCreFpNMLvgbHjyGVjtQ4Nra3YS8FGCUwpyW97imYr6GejMN9WNFgwkfRx3RFAvbAWRKfjjafQNismkW3"
+      ],
+      [
+        "Hosted app (local build of the same static export (http://localhost)), injected test wallet 2Jtxn5\u2026: Swap 0.05 SOL \u2192 scUSDC",
+        "4rPsVraqfmmR7L5FfuA3z1G3Td6fatsGDAfjJnWn595EbNzTh6zyEEjpSJ9A34h4nKyqugbzz3dxaStoUhhXjxV6"
       ],
       [
         "Hosted app: Swap 2 scUSDC \u2192 SOL",
-        "2biSRiV1NDGKNxG77MPKmPFb1EyuaG8iD3TNK4ztXVB5GUe3hbvBcPShSmENfUc6fVB7joeMFhba6C6DYqWPChb2"
+        "4KmQ5XXny8LaMA24JYPn4SUmQxLw1szpSeXu8imCHJHWou57xjAa5oagwCEzQA8odzhXs2WH8E8DBCttEVwmBfTv"
       ],
       [
-        "Hosted app: Open position \u00b110% with 0.02 SOL (position listed with ticks \u221220224\u2026\u221218176)",
-        "bqivf6JWKhh3fmNxNQtJfzfHW9cvf2dHmBZD2K43a8csGMrq5aBZiJ3SmxojrETq3a81b5pg3R719zuJBryH3YZ"
+        "Hosted app: Open position \u00b110% with 0.02 SOL",
+        "2A3ihQH3qYivZNjhNX66hTv9RPWR4zs4GgGn5bf3dMK3xG2kPeNLoAonBjKwzAjgdG4hgMxdJNJVANumxVBvZEzx"
       ],
       [
-        "Hosted app: Harvest fees on that position",
-        "5KSYyNz31X4YT4Sa7Y8fR3hUYhFqink6j3ENoND6yMDJYR5fhsdcXv8VrdJtbSpSaKNXSkvRXgzyj5e7uAo3BjsP"
+        "Hosted app: Harvest fees + rewards (one transaction: collect_fees_v2 + collect_reward_v2)",
+        "3t3y9rhKtCkGcGZ7y31N1F7CttXbfE3k2VScKuuKdW5VvUPR1hFiWtqewoYA5PCSuv5aybGYWLmZcT1DAnz7UC3N"
+      ],
+      [
+        "Hosted app: Remove 50% liquidity",
+        "49W6gzXjJ4SNB5CHMrz1XbpaY5NB9E83VtiBLFfzEe4S4hsL4bHiYt2L3S6KJoouarp39b3oRQX6vmiqghkUgg7G"
+      ],
+      [
+        "Hosted app: Remove 100% liquidity",
+        "igdbEJWr7hvcTfM21HryFxiCVmkKhhFidPVdjDArxrtczxnJdFW5xTVLF5DhYW89vMksa4n5qk1sQPpGvsys2W3"
+      ],
+      [
+        "Hosted app: Close position",
+        "26YUWjUgw4iTZD7Q72CD1Di2k26cZFcB2HLXWMRPwXZyg17PnFggSD9LNq23PUXwGHHdvjxVpj7s3rmHn7wjdEdB"
       ]
     ],
     "negative": [
       "initialize_config signed by a non-admin wallet (intruder-1) is rejected on-chain: ConstraintRaw 2003 on account funder (is_admin_key) (Jmr5n5JW8w2AK8PhZKavMpxEyMuuZP7NpdNmTfsa3rFDdLWYkL3wgU1Nx9hZWwdPcWUR7moNaQku168vaWbnAjx)",
       "swap_v2 with other_amount_threshold set to 2\u00d7 the honest quote is rejected on-chain: AmountOutBelowMinimum 6036 / 0x1794 (47UFUV4Wey8ghuGY6f2Ss4UyMFcg9GFo3UHnTwG89xVKaRPzfvbGHz7TDMxPcvK28iH7HtEedcU5QgV5QGDEPUdT)",
-      "UI: swap amount 0 is refused client-side ('Enter an amount greater than 0'); nothing is sent"
+      "UI: swap amount 0 is refused client-side ('Enter an amount greater than 0'); nothing is sent",
+      "initialize_reward_v2 signed by a wallet that is not the pool's reward authority is rejected on-chain: ConstraintAddress 2012 on account reward_authority (53tjjpjQaRKwmNkanVYWYzpUzbaEUH2Dk5TZYSMNMKy3WTTJiJpyriKUda8KExe8YAzwvA6d4ih5WrHKCGdBHDVX)",
+      "set_reward_emissions_v2 at 1 scUSDC/s with an empty vault is rejected on-chain: RewardVaultAmountInsufficient 6027, the vault must hold one day of emissions (29pKNdFqDF8M4ERk6nMgULpp72CwEQzrwpfsv3PSe1TwGKt2apd9gUAqpRx8UAEYUCpthWuXYbtXmUDB4zjJvFb7)",
+      "decrease_liquidity_v2 for more liquidity than the position holds is rejected on-chain: LiquidityUnderflow 6015 / 0x177f, shown only as a hex code because the pinocchio fast path skips the Anchor error log (3WqVkNT2ikyYzp9fN6p6LiKXhBuiQbqYrM8QRJMYYpsC14b2NJUPfoXZbMGN4LtfBwz12HWjzLzMWBRx5fut6X9A)",
+      "close_position while liquidity > 0 is rejected on-chain: ClosePositionNotEmpty 6005 (UcNxLSJXfJyq1qQLnbjSBykKVX4dt5UVL1zTL6rB9Xb3z1BqNH6XNnuG7VJ1dH8Wsxzwa1c3eF2mYE6qRxn1Tvg)",
+      "UI: remove 0% is refused client-side ('Enter a percentage between 1 and 100'); remove from an empty position is refused ('This position has no liquidity left; close it instead'); nothing is sent"
     ],
-    "ui_check": "Driven in headless Chromium with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py orca, log tests/devnet/logs/ui-clicks-orca-whirlpools-2026-11-30.jsonl): connected, read price 147.5197, swapped both ways, opened a \u00b110% position, saw it listed under Your positions, harvested its fees; every action showed 'confirmed' with its signature.",
-    "limits": "Token-2022 pools, rewards (initialize_reward / set_reward_emissions), adaptive-fee tiers, position bundles, lock_position and two-hop swaps exist in the program but are not exercised here. The upstream TypeScript integration suite (LiteSVM) was not run; the program's 691 Rust unit tests pass at this commit.",
+    "ui_check": "Driven in headless Chromium with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py orca) against the local build of the same static export (http://localhost): connected, read the price and the reward rate '1 scUSDC / second', swapped both ways, opened a \u00b110% position, saw it listed with fees and rewards owed, harvested fees + rewards, removed 50% then 100%, closed it and saw the list empty; three client-side guards fired. Every action showed 'confirmed' with its signature. Log: tests/devnet/logs/ui-clicks-orca-whirlpools-sdk-2026-11-30.jsonl.",
+    "limits": "Token-2022 pools and token badges, adaptive-fee tiers, position bundles, lock_position, reposition_liquidity_v2 and two-hop swaps exist in the program but are not exercised here. The upstream TypeScript integration suite (LiteSVM) was not run against this fork; the program's 691 Rust unit tests pass.",
     "functional": "full",
-    "functional_evidence": "Program deployed and byte-identical to the build at the pinned commit; config, fee tier, pool and seed liquidity created; swaps both directions, open position, and fee harvest landed on devnet from a script and from the hosted UI; two on-chain rejections recorded."
+    "functional_evidence": "Program deployed and byte-identical to the build at the pinned commit; config, fee tier, pool, seed liquidity and an scUSDC liquidity reward created; swap, open, harvest fees, harvest rewards, remove liquidity and close landed on devnet from two scripts (Kit SDK and @orca-so/whirlpools-sdk) and from the app; seven on-chain rejections recorded.",
+    "flagship": true,
+    "flagship_note": "The full lifecycle of a real production AMM, end to end: deploy, config, fee tier, pool, seed, swap, open, fees, liquidity rewards, remove liquidity and close, all driven from the browser through the official Orca SDK."
   }
 ]

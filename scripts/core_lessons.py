@@ -466,6 +466,8 @@ for x in PATH_LIVE:
     bits.insert(0, 'Debug laboratory')
   if L.get('delivery'):
     bits.append(E(L['delivery']))
+  if L.get('flagship'):
+    bits.insert(0, '<b>⭐ Flagship lesson</b>')
   if ready=='challenge':
     action='Open the challenge'
   elif L.get('learning_loop'):
@@ -502,7 +504,8 @@ def stage_blocks(with_cards=True, pool=None):
     lis=''
     for x in items:
       L=lesson_of(x)
-      lis+=f'<li><a href="/lessons/{E(x["slug"])}/"><b>{E(L["title"])}</b></a> · {E(L.get("time") or "")} · {E(L.get("summary") or "")}</li>'
+      flag='⭐ Flagship · ' if L.get('flagship') else ''
+      lis+=f'<li>{flag}<a href="/lessons/{E(x["slug"])}/"><b>{E(L["title"])}</b></a> · {E(L.get("time") or "")} · {E(L.get("summary") or "")}</li>'
     first=items[0]
     body=f'<section class=path-stage id=stage-{st["id"]}><h2>Stage {st["id"]}: {E(st["name"])} {dchip(st["level"])} · recorded times add to {mins} min</h2><p>{md(st["blurb"])}</p><p><a class=btn href="/lessons/{E(first["slug"])}/">Start stage {st["id"]}</a></p>'
     if with_cards:
