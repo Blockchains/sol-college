@@ -17,6 +17,9 @@ CACHE_F='dapps/lessons/excerpts.json'; CACHE=json.load(open(CACHE_F)) if os.path
 GLOSS=json.load(open('dapps/lessons/glossary.json')) if os.path.exists('dapps/lessons/glossary.json') else dict(terms=[])
 PATH=json.load(open('dapps/lessons/path.json')) if os.path.exists('dapps/lessons/path.json') else dict(stages=[])
 TERMS={t['id']:t for t in GLOSS.get('terms',[])}
+TOP5=json.load(open('dapps/top5.json')) if os.path.exists('dapps/top5.json') else dict(order=[])
+TOP5_I={s:i for i,s in enumerate(TOP5['order'])}
+SHOWCASE={s:open(f'dapps/lessons/showcase/{s}.html').read() for s in TOP5['order'] if os.path.exists(f'dapps/lessons/showcase/{s}.html')}
 TX=lambda s:f'https://explorer.solana.com/tx/{s}?cluster=devnet'; AD=lambda a:f'https://explorer.solana.com/address/{a}?cluster=devnet'
 SITE='https://sol.college'
 _BLOB=re.compile(r'^https://github.com/([^/]+/[^/]+)/blob/([0-9a-f]{7,40})/(.+?)(?:#L(\d+)(?:-L(\d+))?)?$')
@@ -228,6 +231,7 @@ def render(x,L,n):
   if L.get('learning_loop'):
     sections+=[('preflight','Preflight'),('workspace','Workspace'),('stuck','Stuck')]
   if L.get('objectives') or L.get('prereqs') or L.get('concepts'): sections.append(('goals','What you will practise'))
+  if sl in SHOWCASE: sections+=[('sc-visual','Visual tour'),('sc-prs','Pull requests'),('sc-outcomes','Real outcomes'),('sc-ship','Ship a PR')]
   sections+=[('try','Guided lesson'),('how','Explanation'),('proof','Evidence'),('exercises','Exercises')]
   if L.get('build'): sections.append(('build','Build lab'))
   rail_links=''.join(f'<a href="#{i}">{E(name)}</a>' for i,name in sections)
@@ -326,6 +330,7 @@ def render(x,L,n):
   h.append(f'<h2 id=what><span class=num>1</span>What the app does</h2><p>{md(L["what"])}</p>')
   h.append(f'<p><a class=btn href="{E(x["app"])}">Open the live app (devnet)</a> <a class="btn ghost" href="{E(x["fork"])}/tree/{E(x["commit"])}">Source @ {E(x["commit"][:7])}</a></p>')
   h.append(f'<dl class=facts><dt>Program (devnet)</dt><dd><a href="{AD(x["program"])}"><code>{E(x["program"])}</code></a></dd><dt>Fork</dt><dd><a href="{E(x["fork"])}">{E(x["fork"][19:])}</a> @ <code>{E(x["commit"][:7])}</code></dd><dt>Verified</dt><dd>{E(x["verified"])} (see <a href="#proof">Proof</a>)</dd>'+(f'<dt>What we changed</dt><dd>{md(L["app_note"])}</dd>' if L.get('app_note') else '')+'</dl>')
+  if sl in SHOWCASE: h.append(SHOWCASE[sl])
   # Wallet/faucet stay in preflight for loop lessons; keep them in try steps for others.
   if L.get('learning_loop'):
     pre=[]
@@ -694,11 +699,14 @@ intro=('<p>A guided lesson is a written walkthrough of an app whose recorded cor
   'an explanation or evidence record is a valid outcome when a code change is not appropriate.</p>')
 import foundations_lesson as _foundations
 foundations_block=_foundations.foundations_path_section()+_foundations.foundations_card_html()
+import top5_showcase as _t5
+TOP5_HTML=_t5.top5_block()
 idx=(f'<nav class=crumbs aria-label=Breadcrumb><a href="/">Home</a> / <span>Lessons</span></nav>{CSS}'
   f'<h1>Learn Solana by making real things work.</h1>'
   f'<p class=lead>Run a transaction on a devnet app, see what changed, and check it against the recorded proof.</p>'
   f'<p class=counts>{count_line}</p>'
   f'<p class=resume id=resume hidden></p>'
+  f'{TOP5_HTML}'
   f'{path_progress_html()}'
   f'{entry_routes}'
   f'{_ll_write.community_section_html()}'
@@ -909,6 +917,8 @@ for fp in glob.glob(f'{S}/**/*.html',recursive=True):
     t=re.sub(r'<!--sc-lib-->.*?<!--/sc-lib-->','',t,flags=re.S)
     t=t.replace('<main id=main>','<main id=main><!--sc-lib--><p class=note>📚 <b>Source library (not yet live).</b> A walkthrough generated from this fork&#39;s code. It has not been deployed or run, so it is not a lesson. Real lessons use apps that are live on devnet: <a href="/lessons/">see the lessons</a>.</p><!--/sc-lib-->',1)
   if fp==f'{S}/explore/index.html':
+    t=re.sub(r'<!--scx-top5-->.*?<!--/scx-top5-->','',t,flags=re.S)
+    t=re.sub(r'(<main id=main>.*?</h1>)',lambda m_:m_.group(1)+TOP5_HTML,t,count=1,flags=re.S)
     t=t.replace('<span>Explore</span>','<span>Source library</span>',1).replace('<h1>Explore the SuperStack</h1>','<h1>Source library (not yet live)</h1><p class=note>These are code walkthroughs generated from forks in the Solana SuperStack. They have <b>not</b> been built or run, so they are reference material, not lessons. For real lessons on live devnet apps, go to <a href="/lessons/">Lessons</a> or the <a href="/lessons/path/">learning path</a>.</p>',1)
   if t!=o: open(fp,'w').write(t)
 sm=f'{S}/sitemap.xml'

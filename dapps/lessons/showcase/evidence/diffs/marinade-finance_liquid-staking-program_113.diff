@@ -1,0 +1,189 @@
+diff --git a/programs/marinade-finance/src/calc.rs b/programs/marinade-finance/src/calc.rs
+index 554cc746..cd4038bf 100644
+--- a/programs/marinade-finance/src/calc.rs
++++ b/programs/marinade-finance/src/calc.rs
+@@ -29,3 +29,53 @@ pub fn shares_from_value(value: u64, total_value: u64, total_shares: u64) -> Res
+         proportional(value, total_shares, total_value)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn proportional_rounds_down() {
++        assert_eq!(proportional(10, 1, 3).unwrap(), 3);
++        assert_eq!(proportional(2, 2, 3).unwrap(), 1);
++        assert_eq!(
++            proportional(u64::MAX, u64::MAX, u64::MAX).unwrap(),
++            u64::MAX
++        );
++    }
++
++    #[test]
++    fn proportional_zero_denominator_returns_amount() {
++        assert_eq!(proportional(123, 456, 0).unwrap(), 123);
++    }
++
++    #[test]
++    fn proportional_overflow_is_an_error() {
++        assert!(proportional(u64::MAX, 2, 1).is_err());
++    }
++
++    #[test]
++    fn first_mint_is_one_to_one() {
++        assert_eq!(shares_from_value(5_000, 0, 0).unwrap(), 5_000);
++        assert_eq!(shares_from_value(5_000, 1_000_000, 0).unwrap(), 5_000);
++    }
++
++    #[test]
++    fn shares_and_value_round_in_favour_of_the_pool() {
++        // 3 shares backed by 10 lamports: price 3.33..
++        let (total_value, total_shares) = (10, 3);
++        // depositing 4 lamports gives floor(4 * 3 / 10) = 1 share
++        assert_eq!(shares_from_value(4, total_value, total_shares).unwrap(), 1);
++        // redeeming 1 share gives floor(10 / 3) = 3 lamports, less than the 4 paid in
++        assert_eq!(value_from_shares(1, total_value, total_shares).unwrap(), 3);
++    }
++
++    #[test]
++    fn round_trip_never_creates_value() {
++        let (total_value, total_shares) = (1_234_567_891u64, 1_000_000_007u64);
++        for v in [1u64, 999, 1_000_000, 987_654_321] {
++            let s = shares_from_value(v, total_value, total_shares).unwrap();
++            assert!(value_from_shares(s, total_value, total_shares).unwrap() <= v);
++        }
++    }
++}
+diff --git a/programs/marinade-finance/src/state/fee.rs b/programs/marinade-finance/src/state/fee.rs
+index 80cfcad5..369de48d 100644
+--- a/programs/marinade-finance/src/state/fee.rs
++++ b/programs/marinade-finance/src/state/fee.rs
+@@ -133,3 +133,39 @@ impl FromStr for FeeCents {
+         f64::try_into(s.parse().map_err(|_| MarinadeError::CalculationFailure)?)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn fee_apply_rounds_down() {
++        assert_eq!(Fee::from_basis_points(296).apply(100_000_000), 2_960_000);
++        assert_eq!(Fee::from_basis_points(1).apply(9_999), 0);
++        assert_eq!(Fee::from_basis_points(10_000).apply(u64::MAX), u64::MAX);
++    }
++
++    #[test]
++    fn fee_check_limits() {
++        assert!(Fee::from_basis_points(10_000).check().is_ok());
++        assert!(Fee::from_basis_points(10_001).check().is_err());
++    }
++
++    #[test]
++    fn fee_cents_apply_and_check() {
++        assert_eq!(
++            FeeCents::from_bp_cents(10_000).apply(1_000_000_000),
++            10_000_000
++        ); // 1%
++        assert_eq!(FeeCents::from_bp_cents(1).apply(999_999), 0);
++        assert!(FeeCents::from_bp_cents(1_000_000).check().is_ok());
++        assert!(FeeCents::from_bp_cents(1_000_001).check().is_err());
++    }
++
++    #[test]
++    fn display() {
++        assert_eq!(Fee::from_basis_points(296).to_string(), "2.96%");
++        assert_eq!(Fee::from_basis_points(3).to_string(), "0.03%");
++        assert_eq!(FeeCents::from_bp_cents(1).to_string(), "0.0001%");
++    }
++}
+diff --git a/programs/marinade-finance/src/state/liq_pool.rs b/programs/marinade-finance/src/state/liq_pool.rs
+index 6cf0d463..73aa1ad9 100644
+--- a/programs/marinade-finance/src/state/liq_pool.rs
++++ b/programs/marinade-finance/src/state/liq_pool.rs
+@@ -133,3 +133,82 @@ impl LiqPool {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const SOL: u64 = LAMPORTS_PER_SOL;
++
++    fn pool(target: u64, max_bp: u32, min_bp: u32) -> LiqPool {
++        LiqPool {
++            lp_mint: Pubkey::default(),
++            lp_mint_authority_bump_seed: 0,
++            sol_leg_bump_seed: 0,
++            msol_leg_authority_bump_seed: 0,
++            msol_leg: Pubkey::default(),
++            lp_liquidity_target: target,
++            lp_max_fee: Fee::from_basis_points(max_bp),
++            lp_min_fee: Fee::from_basis_points(min_bp),
++            treasury_cut: Fee::from_basis_points(2500),
++            lp_supply: 0,
++            lent_from_sol_leg: 0,
++            liquidity_sol_cap: u64::MAX,
++        }
++    }
++
++    #[test]
++    fn linear_fee_endpoints() {
++        let p = pool(50 * SOL, 300, 30);
++        assert_eq!(p.linear_fee(0), p.lp_max_fee);
++        assert_eq!(p.linear_fee(50 * SOL), p.lp_min_fee);
++        assert_eq!(p.linear_fee(u64::MAX), p.lp_min_fee);
++        assert_eq!(p.linear_fee(50 * SOL - 1).basis_points, 31); // one lamport short still rounds toward max
++    }
++
++    #[test]
++    fn linear_fee_midpoint_and_rounding() {
++        let p = pool(50 * SOL, 300, 30);
++        // 300 - floor(270 * 25 / 50) = 165
++        assert_eq!(p.linear_fee(25 * SOL).basis_points, 165);
++        // 300 - floor(270 * 0.9 / 50) = 300 - floor(4.86) = 296: the reduction is rounded down, so the fee rounds up
++        assert_eq!(p.linear_fee(9 * SOL / 10).basis_points, 296);
++    }
++
++    #[test]
++    fn linear_fee_is_monotonic_non_increasing() {
++        let p = pool(3_500 * SOL, 150, 3);
++        let mut prev = u32::MAX;
++        for i in 0..=400u64 {
++            let fee = p.linear_fee(i * 10 * SOL).basis_points;
++            assert!(fee <= prev && (3..=150).contains(&fee));
++            prev = fee;
++        }
++    }
++
++    #[test]
++    fn linear_fee_flat_when_min_equals_max() {
++        let p = pool(50 * SOL, 100, 100);
++        for l in [0, SOL, 49 * SOL, 50 * SOL, 1_000 * SOL] {
++            assert_eq!(p.linear_fee(l).basis_points, 100);
++        }
++    }
++
++    /// Replays a liquid_unstake observed on a devnet deployment of this program:
++    /// pool SOL leg holding 1 SOL available, mSOL price 1.0, 0.1 mSOL unstaked.
++    /// The program logged `msol_fee 2960000` and `treasury_msol_cut 740000`,
++    /// and the SOL leg paid out 97_040_000 lamports.
++    #[test]
++    fn liquid_unstake_fee_matches_devnet_trace() {
++        let p = pool(50 * SOL, 300, 30);
++        let available = SOL;
++        let msol_amount = SOL / 10;
++        let user_remove_lamports = msol_amount; // price 1.0
++        let fee = p.linear_fee(available - user_remove_lamports); // fee on the liquidity left after the user
++        assert_eq!(fee.basis_points, 296);
++        let msol_fee = fee.apply(msol_amount);
++        assert_eq!(msol_fee, 2_960_000);
++        assert_eq!(p.treasury_cut.apply(msol_fee), 740_000);
++        assert_eq!(msol_amount - msol_fee, 97_040_000);
++    }
++}

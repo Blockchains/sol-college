@@ -1,0 +1,220 @@
+{
+ "title": "Squads V4: run a multisig treasury on Devnet",
+ "summary": "Deploy Squads V4 to Devnet, create a multisig, grow it from 1-of-2 to 2-of-3 with a config transaction, then move SOL out of its vault only after two members approve. Every vote path is recorded on chain: executed, rejected at the cutoff and cancelled after approval, plus the transactions the program refuses.",
+ "what": "Squads V4 is the multisig most Solana teams use to hold treasuries and program upgrade authorities. A **multisig account** stores members, their permissions and a threshold. Funds live in **vault PDAs** derived from it, never in the multisig account itself. To spend, a member creates a **vault transaction** (the instructions the vault will sign) and a **proposal**. Members vote, and once approvals reach the threshold any member with Execute permission runs it. The program signs for the vault with `invoke_signed`.",
+ "app_note": "The upstream Squads public client (Blockchains/public-v4-client @ sol-college-devnet 9e17bfd), built with devnet defaults and the lab program id. You need two member wallets to see a proposal go from Active to Executed.",
+ "try_steps": [
+  {
+   "do": "Get about 0.1 Devnet SOL in two wallets (Phantom: Settings → Developer Settings → Testnet Mode → Solana Devnet; faucet.solana.com). Open [the app](/dapps/squads-v4/app/) and connect the first wallet.",
+   "see": "If the wallet is not a member of the lab multisig, Send SOL is disabled: the client checks membership before it builds anything."
+  },
+  {
+   "do": "Create your own multisig in the app with both wallets as members and threshold 2, then send 0.02 SOL to its **vault** address (not the multisig address).",
+   "see": "The vault balance appears on the dashboard. The multisig account itself holds only rent."
+  },
+  {
+   "do": "From wallet 1, propose sending 0.005 SOL from the vault to any address, and approve it.",
+   "see": "The proposal shows 1 of 2 approvals and status Active. Execute is not offered yet."
+  },
+  {
+   "do": "Switch to wallet 2, approve, then execute.",
+   "see": "Status Approved, then Executed. The recipient receives exactly 0.005 SOL, paid by the vault."
+  },
+  {
+   "do": "Open your execute signature on Solana Explorer (devnet).",
+   "see": "An inner System Program transfer whose source is the vault PDA, signed by the program, not by either wallet."
+  }
+ ],
+ "diagram": "program  TZNQuhC8PSqQY7Szj9RJsMQirVooYSahh396QNqTMGU\n\nMultisig PDA   [\"multisig\",\"multisig\",create_key]   members[{key, mask}], threshold, time_lock,\n               transaction_index, stale_transaction_index\n  ├─ Vault PDA  [\"multisig\", multisig, \"vault\", u8 index]   holds the SOL; signs via invoke_signed\n  ├─ VaultTransaction PDA  [\"multisig\", multisig, \"transaction\", u64 index]   message to execute\n  │     └─ Proposal PDA  [..., \"transaction\", index, \"proposal\"]   approved[], rejected[], cancelled[], status\n  └─ ConfigTransaction PDA  same seeds as a transaction   add/remove member, change threshold\n\nActive ──threshold approvals──▶ Approved ──execute──▶ Executed\n   └──cutoff rejections──▶ Rejected        Approved ──threshold cancels──▶ Cancelled",
+ "accounts": [
+  [
+   "Multisig",
+   "PDA `[\"multisig\",\"multisig\",create_key]`",
+   "Members with permission masks (1 initiate, 2 vote, 4 execute), the threshold, a time lock, the transaction counter and the stale index"
+  ],
+  [
+   "Vault",
+   "PDA `[\"multisig\", multisig, \"vault\", index]`",
+   "The treasury SOL and tokens. It has no private key; only the program can sign for it"
+  ],
+  [
+   "VaultTransaction",
+   "PDA `[\"multisig\", multisig, \"transaction\", index]`",
+   "The compiled message the vault will sign, its vault index and bump"
+  ],
+  [
+   "Proposal",
+   "PDA `[..., \"transaction\", index, \"proposal\"]`",
+   "Approve, reject and cancel votes and the status (Draft, Active, Rejected, Approved, Executing, Executed, Cancelled)"
+  ],
+  [
+   "ConfigTransaction",
+   "PDA, same seeds as a transaction",
+   "Config actions: AddMember, RemoveMember, ChangeThreshold, SetTimeLock …"
+  ]
+ ],
+ "instructions": [
+  {
+   "name": "`proposal_approve`: one vote, and maybe a status change",
+   "refs": [
+    {
+     "path": "programs/squads_multisig_program/src/instructions/proposal_vote.rs",
+     "a": 45,
+     "b": 85,
+     "note": "who may vote, and on what"
+    },
+    {
+     "path": "programs/squads_multisig_program/src/state/proposal.rs",
+     "a": 44,
+     "b": 66,
+     "note": "approve()"
+    }
+   ],
+   "steps": [
+    "`validate` requires a member with the Vote permission, a proposal in **Active** and an index above the stale index. A non-member gets NotAMember; voting twice gets AlreadyApproved.",
+    "`approve()` removes any earlier rejection by the same member, inserts the approval in a sorted list, and flips the status to **Approved** when approvals reach the threshold."
+   ]
+  },
+  {
+   "name": "`proposal_reject` and the cutoff",
+   "refs": [
+    {
+     "path": "programs/squads_multisig_program/src/state/proposal.rs",
+     "a": 67,
+     "b": 89,
+     "note": "reject()"
+    },
+    {
+     "path": "programs/squads_multisig_program/src/state/multisig.rs",
+     "a": 218,
+     "b": 228,
+     "note": "cutoff()"
+    }
+   ],
+   "steps": [
+    "A proposal is rejected when rejections reach `cutoff = voters − threshold + 1`: the point where the remaining members can no longer reach the threshold.",
+    "With 3 voters and threshold 2 the cutoff is 2. That is why proposal #3 became Rejected on the second rejection (by C), and executing it afterwards failed with InvalidProposalStatus."
+   ]
+  },
+  {
+   "name": "`vault_transaction_execute`: the vault signs",
+   "refs": [
+    {
+     "path": "programs/squads_multisig_program/src/instructions/vault_transaction_execute.rs",
+     "a": 49,
+     "b": 87,
+     "note": "validate"
+    },
+    {
+     "path": "programs/squads_multisig_program/src/instructions/vault_transaction_execute.rs",
+     "a": 88,
+     "b": 155,
+     "note": "execute with vault seeds"
+    }
+   ],
+   "steps": [
+    "`validate` requires a member with Execute permission, a proposal in **Approved** and the time lock elapsed. One approval of two, a second execute, or executing a rejected or cancelled proposal all fail with InvalidProposalStatus.",
+    "The program rebuilds the vault seeds `[\"multisig\", multisig, \"vault\", index, bump]` and runs the stored message with `invoke_signed`, then marks the proposal **Executed**. An under-funded vault makes the inner transfer fail and nothing moves (recorded under Proof)."
+   ]
+  },
+  {
+   "name": "`proposal_cancel`: undo an approval",
+   "refs": [
+    {
+     "path": "programs/squads_multisig_program/src/state/proposal.rs",
+     "a": 90,
+     "b": 110,
+     "note": "cancel()"
+    }
+   ],
+   "steps": [
+    "Cancel votes are only accepted on an **Approved** proposal, and the threshold of cancels moves it to **Cancelled**. Proposal #4 was approved by A and C, then cancelled by A and B; executing it afterwards was refused and the vault was unchanged."
+   ]
+  }
+ ],
+ "innovation": {
+  "title": "funds that no single key can move",
+  "text": "The vault is a PDA, so there is no private key to steal: the only way to move its funds is for the program to sign, and the program signs only for a message that reached the threshold. Membership and threshold changes go through the same vote as spending (config transactions). A stale index invalidates every pending proposal after a config change, so a vote collected under the old member set cannot be executed under the new one.",
+  "refs": [
+   {
+    "path": "programs/squads_multisig_program/src/state/multisig.rs",
+    "a": 196,
+    "b": 204,
+    "note": "invalidate_prior_transactions"
+   }
+  ]
+ },
+ "frontend": [
+  {
+   "title": "What the client must get right",
+   "refs": [],
+   "steps": [
+    "The client checks membership and permissions from the Multisig account before it offers Propose, Approve or Execute, so an outsider sees Send SOL disabled.",
+    "A float bug in the amount field turned 0.067 SOL into the wrong lamport count; the recorded regression and its recovery are under Proof. Convert decimal input to lamports with integer maths.",
+    "The SDK's `rpc.proposalCreate` dropped its `rentPayer` argument. Our upstream fix [Squads-Protocol/v4#208](https://github.com/Squads-Protocol/v4/pull/208) forwards it; see the engineering record above."
+   ]
+  }
+ ],
+ "exercises": [
+  {
+   "title": "Compute the cutoff",
+   "steps": [
+    "Read the lab multisig on Explorer: count the members and read the threshold.",
+    "Compute `members − threshold + 1`."
+   ],
+   "expect": "3 members, threshold 2, cutoff 2: the second rejection ends a proposal.",
+   "hint": "cutoff() is in state/multisig.rs.",
+   "approach": "What is the cutoff for 7 members and threshold 3? (5: the comment in the source uses this example.)"
+  },
+  {
+   "title": "Find the vault signature",
+   "steps": [
+    "Open the execute signature for proposal #2 under Proof.",
+    "In Instruction details, find the inner System Program transfer."
+   ],
+   "expect": "The source is the vault PDA, and neither member signed for it.",
+   "hint": "Only the members and the fee payer appear as signers of the outer transaction.",
+   "approach": "Explain why the multisig account itself is not the source."
+  },
+  {
+   "title": "Predict a refusal",
+   "steps": [
+    "With threshold 2, member A approves a new proposal and immediately tries to execute."
+   ],
+   "expect": "InvalidProposalStatus: the proposal is still Active.",
+   "hint": "validate in vault_transaction_execute.rs matches on ProposalStatus::Approved.",
+   "approach": "Which single extra transaction would make the same execute succeed?"
+  }
+ ],
+ "not_covered": "Exercised end to end: program config init, multisig_create_v2, a config transaction (add member, change threshold), vault transaction create, proposal create/approve/reject/cancel, execute, and the browser propose/approve/execute flow. Not exercised here: time locks, spending limits, batches and address lookup tables.",
+ "path_order": 21,
+ "path_stage": 3,
+ "difficulty": "Advanced",
+ "time": "60 min",
+ "objectives": [
+  "Explain where a multisig keeps its funds and why no member key can move them alone.",
+  "Compute the approval threshold and the rejection cutoff from the Multisig account.",
+  "Follow a proposal through Active, Approved, Executed, Rejected and Cancelled, and read each refusal back to the code.",
+  "Propose, approve and execute a vault transfer with two wallets in a browser."
+ ],
+ "prereqs": [
+  "Two Devnet wallets with about 0.1 practice SOL each.",
+  "Comfort with PDAs and `invoke_signed` (Stage 1–2 of the [learning path](/lessons/path/))."
+ ],
+ "concepts": [
+  "pda",
+  "seeds",
+  "authority",
+  "invoke-signed",
+  "rent",
+  "idl",
+  "wallet-standard"
+ ],
+ "functional": "full",
+ "content_version": "2026-12-06.1",
+ "content_review": "2026-12-06",
+ "content_owner": "Sol.College curriculum",
+ "student_outcome": "Run a 2-of-2 multisig of your own on Devnet: fund its vault, propose a transfer, collect two approvals and execute it, then explain every refusal the program gave on the way.",
+ "delivery": "Browser practice + Rust code reading + evidence inspection",
+ "track": "application-lab"
+}

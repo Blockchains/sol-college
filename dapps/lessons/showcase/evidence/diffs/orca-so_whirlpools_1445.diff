@@ -1,0 +1,576 @@
+diff --git a/.changeset/calm-clocks-quote.md b/.changeset/calm-clocks-quote.md
+new file mode 100644
+index 000000000..e6d362f52
+--- /dev/null
++++ b/.changeset/calm-clocks-quote.md
+@@ -0,0 +1,6 @@
++---
++"@orca-so/whirlpools": patch
++"orca_whirlpools": patch
++---
++
++Quote position rewards in harvest and close position using the on-chain Clock sysvar instead of the local wall clock
+diff --git a/rust-sdk/whirlpool/Cargo.toml b/rust-sdk/whirlpool/Cargo.toml
+index 4f6b89292..ac9728681 100644
+--- a/rust-sdk/whirlpool/Cargo.toml
++++ b/rust-sdk/whirlpool/Cargo.toml
+@@ -17,6 +17,7 @@ default = []
+ [dependencies]
+ solana-client = { version = "^3" }
+ solana-rent = { version = "^3" }
++solana-clock = { version = "^3", features = ["serde", "sysvar"] }
+ solana-sysvar-id = { version = "^3" }
+ solana-account-decoder = { version = "^3" }
+ solana-program-pack = { version = "^3" }
+@@ -49,7 +50,6 @@ serial_test = { version = "^3.1" }
+ litesvm = { version = "^0.8" }
+ litesvm-token = "0.8.1"
+ solana-version = { version = "^3" }
+-solana-clock = { version = "^3" }
+ solana-sysvar = { version = "^3" }
+ agave-feature-set = { version = "^3.0" }
+ async-trait = { version = "^0.1" }
+diff --git a/rust-sdk/whirlpool/src/account.rs b/rust-sdk/whirlpool/src/account.rs
+index 4f54f8564..99db861f4 100644
+--- a/rust-sdk/whirlpool/src/account.rs
++++ b/rust-sdk/whirlpool/src/account.rs
+@@ -2,6 +2,7 @@ use serde::Deserialize;
+ use serde_json::from_value;
+ use solana_account_decoder::UiAccountData;
+ use solana_client::{nonblocking::rpc_client::RpcClient, rpc_request::TokenAccountsFilter};
++use solana_clock::Clock;
+ use solana_pubkey::Pubkey;
+ use solana_rent::Rent;
+ use solana_sysvar_id::SysvarId;
+@@ -89,3 +90,13 @@ pub(crate) async fn get_rent(rpc: &RpcClient) -> Result<Rent, Box<dyn Error>> {
+     let rent: Rent = bincode::deserialize(&rent.data)?;
+     Ok(rent)
+ }
++
++/// Returns the cluster's current unix timestamp from the Clock sysvar.
++///
++/// Rewards accrue on-chain against this clock, so quotes should use it rather than the
++/// local system time (which can differ, e.g. on test validators or with a skewed local clock).
++pub(crate) async fn get_unix_timestamp(rpc: &RpcClient) -> Result<u64, Box<dyn Error>> {
++    let clock = rpc.get_account(&Clock::id()).await?;
++    let clock: Clock = bincode::deserialize(&clock.data)?;
++    Ok(u64::try_from(clock.unix_timestamp)?)
++}
+diff --git a/rust-sdk/whirlpool/src/decrease_liquidity.rs b/rust-sdk/whirlpool/src/decrease_liquidity.rs
+index 961de72e9..ead97f4e4 100644
+--- a/rust-sdk/whirlpool/src/decrease_liquidity.rs
++++ b/rust-sdk/whirlpool/src/decrease_liquidity.rs
+@@ -18,13 +18,10 @@ use solana_instruction::Instruction;
+ use solana_keypair::Keypair;
+ use solana_pubkey::Pubkey;
+ use spl_associated_token_account_interface::address::get_associated_token_address_with_program_id;
+-use std::{
+-    collections::HashSet,
+-    error::Error,
+-    time::{SystemTime, UNIX_EPOCH},
+-};
++use std::{collections::HashSet, error::Error};
+ 
+ use crate::{
++    account::get_unix_timestamp,
+     token::{get_current_transfer_fee, prepare_token_accounts_instructions, TokenAccountStrategy},
+     FUNDER, SLIPPAGE_TOLERANCE_BPS,
+ };
+@@ -525,7 +522,7 @@ pub async fn close_position_instructions(
+         transfer_fee_b,
+     )?;
+ 
+-    let unix_timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
++    let unix_timestamp = get_unix_timestamp(rpc).await?;
+     let rewards_quote = collect_rewards_quote(
+         pool.clone().into(),
+         position.clone().into(),
+diff --git a/rust-sdk/whirlpool/src/harvest.rs b/rust-sdk/whirlpool/src/harvest.rs
+index d8c43c429..41974c420 100644
+--- a/rust-sdk/whirlpool/src/harvest.rs
++++ b/rust-sdk/whirlpool/src/harvest.rs
+@@ -1,8 +1,4 @@
+-use std::{
+-    collections::HashSet,
+-    error::Error,
+-    time::{SystemTime, UNIX_EPOCH},
+-};
++use std::{collections::HashSet, error::Error};
+ 
+ use orca_whirlpools_client::{
+     get_position_address, get_tick_array_address, FixedTickArray, Position, TickArray, Whirlpool,
+@@ -24,6 +20,7 @@ use solana_pubkey::Pubkey;
+ use spl_associated_token_account_interface::address::get_associated_token_address_with_program_id;
+ 
+ use crate::{
++    account::get_unix_timestamp,
+     token::{get_current_transfer_fee, prepare_token_accounts_instructions, TokenAccountStrategy},
+     FUNDER,
+ };
+@@ -239,7 +236,7 @@ pub async fn harvest_position_instructions(
+         transfer_fee_b,
+     )?;
+ 
+-    let unix_timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
++    let unix_timestamp = get_unix_timestamp(rpc).await?;
+     let rewards_quote = collect_rewards_quote(
+         pool.clone().into(),
+         position.clone().into(),
+@@ -669,4 +666,141 @@ mod tests {
+         .await
+         .unwrap();
+     }
++
++    #[rstest]
++    #[case(WhirlpoolDeployment::mainnet())]
++    #[case(WhirlpoolDeployment::mainnet_immutable())]
++    #[tokio::test]
++    #[serial]
++    async fn test_harvest_position_rewards_quote_uses_cluster_clock(
++        #[case] whirlpool_deployment: WhirlpoolDeployment,
++    ) {
++        use orca_whirlpools_client::{
++            get_token_badge_address, InitializeRewardV2, InitializeRewardV2InstructionArgs,
++            SetRewardEmissionsV2, SetRewardEmissionsV2InstructionArgs,
++        };
++        use solana_sysvar_id::SysvarId;
++        use spl_token_interface::{instruction::transfer, ID as TOKEN_PROGRAM_ID};
++
++        use crate::tests::{setup_ata_with_amount, setup_mint};
++
++        const EMISSIONS_PER_SECOND: u64 = 1_000;
++        const ELAPSED_SECONDS: i64 = 600;
++
++        let ctx = RpcContext::new();
++        let mint_1 = setup_mint(&ctx).await.unwrap();
++        let mint_2 = setup_mint(&ctx).await.unwrap();
++        let (mint_a, mint_b) = if mint_1 < mint_2 {
++            (mint_1, mint_2)
++        } else {
++            (mint_2, mint_1)
++        };
++        let reward_mint = setup_mint(&ctx).await.unwrap();
++        setup_ata_with_amount(&ctx, mint_a, 1_000_000_000)
++            .await
++            .unwrap();
++        setup_ata_with_amount(&ctx, mint_b, 1_000_000_000)
++            .await
++            .unwrap();
++        let reward_ata = setup_ata_with_amount(&ctx, reward_mint, 1_000_000_000)
++            .await
++            .unwrap();
++
++        let pool = setup_whirlpool(&ctx, mint_a, mint_b, 64, whirlpool_deployment)
++            .await
++            .unwrap();
++        let position_mint =
++            setup_position(&ctx, pool, Some((-128, 128)), None, whirlpool_deployment)
++                .await
++                .unwrap();
++        let increase = increase_liquidity_instructions(
++            &ctx.rpc,
++            position_mint,
++            IncreaseLiquidityParam {
++                token_max_a: 50_000,
++                token_max_b: 50_000,
++            },
++            IncreaseLiquidityConfig {
++                slippage_tolerance_bps: Some(100),
++                authority: Some(ctx.signer.pubkey()),
++                whirlpool_deployment: Some(whirlpool_deployment),
++            },
++        )
++        .await
++        .unwrap();
++        ctx.send_transaction_with_signers(increase.instructions, vec![])
++            .await
++            .unwrap();
++
++        // The test config uses the signer as reward emissions super authority,
++        // which a new pool inherits as its reward authority.
++        let reward_vault = ctx.get_next_keypair();
++        let mut initialize_reward = InitializeRewardV2 {
++            reward_authority: ctx.signer.pubkey(),
++            funder: ctx.signer.pubkey(),
++            whirlpool: pool,
++            reward_mint,
++            reward_token_badge: get_token_badge_address(&reward_mint, Some(whirlpool_deployment))
++                .unwrap()
++                .0,
++            reward_vault: reward_vault.pubkey(),
++            reward_token_program: TOKEN_PROGRAM_ID,
++            system_program: solana_system_interface::program::id(),
++            rent: solana_rent::Rent::id(),
++        }
++        .instruction(InitializeRewardV2InstructionArgs { reward_index: 0 });
++        initialize_reward.program_id = whirlpool_deployment.id();
++        ctx.send_transaction_with_signers(vec![initialize_reward], vec![reward_vault])
++            .await
++            .unwrap();
++        let fund_vault = transfer(
++            &TOKEN_PROGRAM_ID,
++            &reward_ata,
++            &reward_vault.pubkey(),
++            &ctx.signer.pubkey(),
++            &[],
++            EMISSIONS_PER_SECOND * 86_400 * 2,
++        )
++        .unwrap();
++        let mut set_emissions = SetRewardEmissionsV2 {
++            whirlpool: pool,
++            reward_authority: ctx.signer.pubkey(),
++            reward_vault: reward_vault.pubkey(),
++        }
++        .instruction(SetRewardEmissionsV2InstructionArgs {
++            reward_index: 0,
++            emissions_per_second_x64: (EMISSIONS_PER_SECOND as u128) << 64,
++        });
++        set_emissions.program_id = whirlpool_deployment.id();
++        ctx.send_transaction_with_signers(vec![fund_vault, set_emissions], vec![])
++            .await
++            .unwrap();
++
++        ctx.warp_clock(ELAPSED_SECONDS).await;
++
++        let harvest = harvest_position_instructions(
++            &ctx.rpc,
++            position_mint,
++            HarvestPositionConfig {
++                authority: Some(ctx.signer.pubkey()),
++                whirlpool_deployment: Some(whirlpool_deployment),
++            },
++        )
++        .await
++        .unwrap();
++        let quoted = harvest.rewards_quote.rewards[0].rewards_owed;
++        // The position holds all in-range liquidity, so it earns (almost) all emissions.
++        assert!(quoted > 0);
++        assert!(quoted <= EMISSIONS_PER_SECOND * ELAPSED_SECONDS as u64);
++
++        let before = get_token_balance(&ctx.rpc, reward_ata).await.unwrap();
++        ctx.send_transaction_with_signers(
++            harvest.instructions,
++            harvest.additional_signers.iter().collect(),
++        )
++        .await
++        .unwrap();
++        let after = get_token_balance(&ctx.rpc, reward_ata).await.unwrap();
++        assert_eq!(after - before, quoted);
++    }
+ }
+diff --git a/rust-sdk/whirlpool/src/tests/rpc.rs b/rust-sdk/whirlpool/src/tests/rpc.rs
+index 4217c6815..46570c0bc 100644
+--- a/rust-sdk/whirlpool/src/tests/rpc.rs
++++ b/rust-sdk/whirlpool/src/tests/rpc.rs
+@@ -48,6 +48,7 @@ lazy_static::lazy_static! {
+ pub struct RpcContext {
+     pub rpc: RpcClient,
+     pub signer: Keypair,
++    svm: Arc<Mutex<LiteSVM>>,
+     keypairs: Vec<Keypair>,
+     keypair_index: AtomicUsize,
+ }
+@@ -110,7 +111,10 @@ impl RpcContext {
+         }
+ 
+         let svm = Arc::new(Mutex::new(svm));
+-        let rpc = RpcClient::new_sender(MockRpcSender { svm }, RpcClientConfig::default());
++        let rpc = RpcClient::new_sender(
++            MockRpcSender { svm: svm.clone() },
++            RpcClientConfig::default(),
++        );
+ 
+         let mut keypairs = (0..100).map(|_| Keypair::new()).collect::<Vec<_>>();
+         keypairs.sort_by_key(|x| x.pubkey());
+@@ -118,11 +122,20 @@ impl RpcContext {
+         Self {
+             rpc,
+             signer,
++            svm,
+             keypairs,
+             keypair_index: AtomicUsize::new(0),
+         }
+     }
+ 
++    /// Moves the cluster clock (Clock sysvar `unix_timestamp`) forward by `seconds`.
++    pub async fn warp_clock(&self, seconds: i64) {
++        let mut svm = self.svm.lock().await;
++        let mut clock = svm.get_sysvar::<Clock>();
++        clock.unix_timestamp += seconds;
++        svm.set_sysvar::<Clock>(&clock);
++    }
++
+     pub fn get_next_keypair(&self) -> &Keypair {
+         let index = self.keypair_index.fetch_add(1, Ordering::Relaxed);
+         &self.keypairs[index]
+diff --git a/ts-sdk/whirlpool/src/decreaseLiquidity.ts b/ts-sdk/whirlpool/src/decreaseLiquidity.ts
+index 525d46f96..7b9feab43 100644
+--- a/ts-sdk/whirlpool/src/decreaseLiquidity.ts
++++ b/ts-sdk/whirlpool/src/decreaseLiquidity.ts
+@@ -57,6 +57,7 @@ import {
+ } from "@solana-program/token-2022";
+ import { MEMO_PROGRAM_ADDRESS } from "@solana-program/memo";
+ import assert from "assert";
++import { fetchSysvarClock } from "@solana/sysvars";
+ import { executeWithCallback } from "./actionHelpers";
+ // TODO: allow specify number as well as bigint
+ // TODO: transfer hook
+@@ -465,7 +466,9 @@ export async function closePositionInstructions(
+     transferFeeA,
+     transferFeeB,
+   );
+-  const currentUnixTimestamp = BigInt(Math.floor(Date.now() / 1000));
++  // Reward growth is accrued on-chain against the cluster clock, so quote with the Clock
++  // sysvar rather than the local wall clock (which can differ, e.g. on test validators).
++  const { unixTimestamp: currentUnixTimestamp } = await fetchSysvarClock(rpc);
+   const rewardsQuote = collectRewardsQuote(
+     whirlpool.data,
+     position.data,
+diff --git a/ts-sdk/whirlpool/src/harvest.ts b/ts-sdk/whirlpool/src/harvest.ts
+index aafe2881a..db0d3de1d 100644
+--- a/ts-sdk/whirlpool/src/harvest.ts
++++ b/ts-sdk/whirlpool/src/harvest.ts
+@@ -40,6 +40,7 @@ import {
+ import { fetchAllMaybeMint } from "@solana-program/token-2022";
+ import { MEMO_PROGRAM_ADDRESS } from "@solana-program/memo";
+ import assert from "assert";
++import { fetchSysvarClock } from "@solana/sysvars";
+ import {
+   executeWithCallback,
+   packIntoTransactionSets,
+@@ -204,7 +205,9 @@ export async function harvestPositionInstructions(
+     getCurrentTransferFee(mintA, currentEpoch.epoch),
+     getCurrentTransferFee(mintB, currentEpoch.epoch),
+   );
+-  const currentUnixTimestamp = BigInt(Math.floor(Date.now() / 1000));
++  // Reward growth is accrued on-chain against the cluster clock, so quote with the Clock
++  // sysvar rather than the local wall clock (which can differ, e.g. on test validators).
++  const { unixTimestamp: currentUnixTimestamp } = await fetchSysvarClock(rpc);
+   const rewardsQuote = collectRewardsQuote(
+     whirlpool.data,
+     position.data,
+diff --git a/ts-sdk/whirlpool/tests/rewards.test.ts b/ts-sdk/whirlpool/tests/rewards.test.ts
+new file mode 100644
+index 000000000..3200eae02
+--- /dev/null
++++ b/ts-sdk/whirlpool/tests/rewards.test.ts
+@@ -0,0 +1,219 @@
++import {
++  fetchPosition,
++  getInitializeRewardV2Instruction,
++  getTokenBadgeAddress,
++  getPositionAddress,
++  getSetRewardEmissionsV2Instruction,
++} from "@orca-so/whirlpools-client";
++import {
++  fetchToken,
++  getTransferInstruction,
++  TOKEN_PROGRAM_ADDRESS,
++} from "@solana-program/token";
++import type { Address } from "@solana/kit";
++import assert from "assert";
++import { beforeAll, describe, it } from "vitest";
++import {
++  closePositionInstructions,
++  decreaseLiquidityInstructions,
++} from "../src/decreaseLiquidity";
++import { harvestPositionInstructions } from "../src/harvest";
++import {
++  getTestContext,
++  rpc,
++  sendTransaction,
++  signer,
++  TEST_WHIRLPOOL_DEPLOYMENTS,
++} from "./utils/mockRpc";
++import { getNextKeypair } from "./utils/keypair";
++import { setupPosition, setupWhirlpool } from "./utils/program";
++import { setupAta, setupMint } from "./utils/token";
++
++// Liquidity-mining rewards: initialize a reward on a pool, fund its vault, set emissions,
++// let time pass and check that harvest / decrease / close collect exactly what they quote.
++
++const EMISSIONS_PER_SECOND = 1_000n; // reward token base units per second
++const ELAPSED_SECONDS = 600n;
++
++const testContext = await getTestContext();
++
++function advanceClock(seconds: bigint) {
++  const clock = testContext.getClock();
++  clock.unixTimestamp = clock.unixTimestamp + seconds;
++  testContext.setClock(clock);
++}
++
++describe.each(TEST_WHIRLPOOL_DEPLOYMENTS)(
++  "Rewards ($programId)",
++  (whirlpoolDeployment) => {
++    const tickSpacing = 64;
++    const liquidity = 100_000n;
++    let rewardMint: Address;
++    let rewardAta: Address;
++    let pool: Address;
++    const positions: Map<string, Address> = new Map();
++
++    beforeAll(async () => {
++      const mintA = await setupMint();
++      const mintB = await setupMint();
++      rewardMint = await setupMint();
++      await setupAta(mintA, { amount: 1_000_000n });
++      await setupAta(mintB, { amount: 1_000_000n });
++      rewardAta = await setupAta(rewardMint, { amount: 1_000_000_000n });
++      pool = await setupWhirlpool(mintA, mintB, tickSpacing, {
++        whirlpoolDeployment,
++      });
++
++      // in range (current tick is 0) and out of range (above the current price)
++      for (const name of ["harvest", "decrease", "close"]) {
++        positions.set(
++          name,
++          await setupPosition(pool, {
++            tickLower: -128,
++            tickUpper: 128,
++            liquidity,
++            whirlpoolDeployment,
++          }),
++        );
++      }
++      positions.set(
++        "out of range",
++        await setupPosition(pool, {
++          tickLower: 128,
++          tickUpper: 256,
++          liquidity,
++          whirlpoolDeployment,
++        }),
++      );
++
++      // the test config uses `signer` as reward emissions super authority,
++      // which a new pool inherits as its reward authority
++      const rewardVault = getNextKeypair();
++      const [rewardTokenBadge] = await getTokenBadgeAddress(
++        rewardMint,
++        whirlpoolDeployment,
++      );
++      await sendTransaction([
++        getInitializeRewardV2Instruction(
++          {
++            rewardAuthority: signer,
++            funder: signer,
++            whirlpool: pool,
++            rewardMint,
++            rewardTokenBadge,
++            rewardVault,
++            rewardTokenProgram: TOKEN_PROGRAM_ADDRESS,
++            rewardIndex: 0,
++          },
++          { programAddress: whirlpoolDeployment.programId },
++        ),
++      ]);
++      await sendTransaction([
++        getTransferInstruction({
++          source: rewardAta,
++          destination: rewardVault.address,
++          authority: signer,
++          amount: EMISSIONS_PER_SECOND * 86_400n * 2n,
++        }),
++        getSetRewardEmissionsV2Instruction(
++          {
++            whirlpool: pool,
++            rewardAuthority: signer,
++            rewardVault: rewardVault.address,
++            rewardIndex: 0,
++            emissionsPerSecondX64: EMISSIONS_PER_SECOND << 64n,
++          },
++          { programAddress: whirlpoolDeployment.programId },
++        ),
++      ]);
++
++      advanceClock(ELAPSED_SECONDS);
++    });
++
++    const rewardBalance = async () =>
++      (await fetchToken(rpc, rewardAta)).data.amount;
++
++    it("Should collect the quoted rewards when harvesting an in-range position", async () => {
++      const before = await rewardBalance();
++      const { instructions, rewardsQuote } = await harvestPositionInstructions(
++        rpc,
++        positions.get("harvest")!,
++        { whirlpoolDeployment },
++      );
++      const quoted = rewardsQuote.rewards[0].rewardsOwed;
++      assert.ok(quoted > 0n, "in-range position should have rewards owed");
++      // three in-range positions share the emissions equally (the out-of-range one gets nothing)
++      assert.ok(quoted <= (EMISSIONS_PER_SECOND * ELAPSED_SECONDS) / 3n);
++      await sendTransaction(instructions);
++      assert.strictEqual(await rewardBalance(), before + quoted);
++    });
++
++    it("Should quote and collect no rewards for an out-of-range position", async () => {
++      const before = await rewardBalance();
++      const { instructions, rewardsQuote } = await harvestPositionInstructions(
++        rpc,
++        positions.get("out of range")!,
++        { whirlpoolDeployment },
++      );
++      assert.strictEqual(rewardsQuote.rewards[0].rewardsOwed, 0n);
++      await sendTransaction(instructions);
++      assert.strictEqual(await rewardBalance(), before);
++    });
++
++    it("Should keep accrued rewards collectable after all liquidity is removed", async () => {
++      const positionMint = positions.get("decrease")!;
++      const { instructions: decrease } = await decreaseLiquidityInstructions(
++        rpc,
++        positionMint,
++        { liquidity },
++        { whirlpoolDeployment },
++      );
++      await sendTransaction(decrease);
++      const [positionAddress] = await getPositionAddress(
++        positionMint,
++        whirlpoolDeployment.programId,
++      );
++      const position = await fetchPosition(rpc, positionAddress);
++      assert.strictEqual(position.data.liquidity, 0n);
++      assert.ok(position.data.rewardInfos[0].amountOwed > 0n);
++
++      // time passing after the position is empty must not add rewards
++      advanceClock(ELAPSED_SECONDS);
++      const before = await rewardBalance();
++      const { instructions, rewardsQuote } = await harvestPositionInstructions(
++        rpc,
++        positionMint,
++        { whirlpoolDeployment },
++      );
++      assert.strictEqual(
++        rewardsQuote.rewards[0].rewardsOwed,
++        position.data.rewardInfos[0].amountOwed,
++      );
++      await sendTransaction(instructions);
++      assert.strictEqual(
++        await rewardBalance(),
++        before + position.data.rewardInfos[0].amountOwed,
++      );
++    });
++
++    it("Should collect the quoted rewards when closing a position", async () => {
++      const positionMint = positions.get("close")!;
++      const before = await rewardBalance();
++      const { instructions, rewardsQuote } = await closePositionInstructions(
++        rpc,
++        positionMint,
++        { whirlpoolDeployment },
++      );
++      const quoted = rewardsQuote.rewards[0].rewardsOwed;
++      assert.ok(quoted > 0n);
++      await sendTransaction(instructions);
++      assert.strictEqual(await rewardBalance(), before + quoted);
++      const [positionAddress] = await getPositionAddress(
++        positionMint,
++        whirlpoolDeployment.programId,
++      );
++      const account = await rpc.getAccountInfo(positionAddress).send();
++      assert.strictEqual(account.value, null);
++    });
++  },
++);

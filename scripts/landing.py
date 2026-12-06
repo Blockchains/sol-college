@@ -360,7 +360,11 @@ def live_cards(apps, ownership=None, submitted=None):
     return '\n'.join(card_article(x, ownership, submitted, marks) for x in apps)
 
 
-FEATURED = ('poe-solana', 'mandatekey', 'sentient-send')
+# The homepage features the top 5 live lessons (dapps/top5.json), in teaching order.
+try:
+    FEATURED = tuple(json.loads((ROOT / 'dapps' / 'top5.json').read_text(encoding='utf-8'))['order'])
+except (OSError, ValueError, KeyError):
+    FEATURED = ('poe-solana', 'mandatekey', 'sentient-send')
 
 
 def featured_html(apps, ownership, submitted):

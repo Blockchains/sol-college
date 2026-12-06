@@ -7,6 +7,7 @@ S=sys.argv[1] if len(sys.argv)>1 else 'site'; E=lambda s:html.escape(str(s),quot
 LIVE_ALL=json.load(open('dapps/live.json'))
 def _func(x):
   return x.get('functional') or 'full'
+TOP5_I={s_:i for i,s_ in enumerate(json.load(open('dapps/top5.json'))['order'])} if os.path.exists('dapps/top5.json') else {}
 LIVE=[x for x in LIVE_ALL if _func(x)=='full']          # homepage and /live/ list only apps with recorded core-flow completion
 LIVE_PARTIAL=[x for x in LIVE_ALL if _func(x)=='partial']
 LV={x['slug']:x for x in LIVE_ALL}
@@ -55,6 +56,7 @@ def live_section(x, partial=False):
   ng=''.join(f'<li>{_neg(n)}</li>' for n in x['negative'])
   src=''.join(f'<li><a href="{E(u)}">{E(l)}</a></li>' for l,u in x['source'])
   badge='<p><b>Recorded core flows completed on devnet.</b> {0}</p>'.format(E(x.get('functional_evidence') or '')) if not partial else '<p><b>Named core flow still broken.</b> {0} This app is listed here as evidence and as a debug challenge, not as a completed core-flow environment.</p>'.format(E(x.get('functional_evidence') or ''))
+  if x['slug'] in TOP5_I: badge=f'<p><b>🏆 Top 5 live lesson #{TOP5_I[x["slug"]]+1}.</b> <a href="/explore/{E(x["slug"])}/">Visual lesson with the upstream pull requests</a>.</p>'+badge
   if x.get('flagship'): badge='<p><b>⭐ Flagship lesson.</b> '+E(x.get('flagship_note') or 'The most complete full-stack walkthrough on Sol.College.')+'</p>'+badge
   return f'''<section class=note id="{E(x["slug"])}"><h2>{E(x["name"])}</h2>{badge}<p><a class=btn href="{E(x["app"])}">Open the app (devnet)</a> <a class="btn ghost" href="{E(x["lesson"])}">Read the lesson</a></p>
 <p><b>You will learn:</b> {E(x["learn"])}</p><ul>{src}</ul>
@@ -95,7 +97,7 @@ if home and not _landing.is_landing(home) and 'data-landing=' not in (_home or '
     # First-run / rollback only: leave a pre-landing index alone for the lesson-page shell.
     pass
 # /live/ page in a non-landing shell. Only apps with recorded core-flow completion are listed as live environments.
-body=f'<h1>Live on devnet</h1><p class=lead>Solana forks from the SuperStack running as their own apps on devnet, each with its program deployed and its core flows exercised with real devnet transactions. Apps are listed as live environments only when the flows the lesson teaches completed in the evidence. Known broken flows stay in the debug section below. Verification dates are per-app reproductions, not a live uptime check. Use a wallet set to devnet; devnet SOL is free at <a href="https://faucet.solana.com">faucet.solana.com</a> and has no value.</p>'+_landing.counts_note_html()+_findings_live+''.join(live_section(x) for x in sorted(LIVE, key=lambda x: not x.get('flagship')))+(('<h2>Named core flows still broken</h2><p>These apps are hosted and were exercised on devnet, but a named core path is still broken. They are debug challenges, not completed core-flow environments.</p>'+''.join(live_section(x, partial=True) for x in LIVE_PARTIAL)) if LIVE_PARTIAL else '')+'<h2>Status of every lesson</h2>'+summary
+body=f'<h1>Live on devnet</h1><p class=lead>Solana forks from the SuperStack running as their own apps on devnet, each with its program deployed and its core flows exercised with real devnet transactions. Apps are listed as live environments only when the flows the lesson teaches completed in the evidence. Known broken flows stay in the debug section below. Verification dates are per-app reproductions, not a live uptime check. Use a wallet set to devnet; devnet SOL is free at <a href="https://faucet.solana.com">faucet.solana.com</a> and has no value.</p>'+_landing.counts_note_html()+_findings_live+''.join(live_section(x) for x in sorted(LIVE, key=lambda x: (TOP5_I.get(x['slug'], 99), not x.get('flagship'))))+(('<h2>Named core flows still broken</h2><p>These apps are hosted and were exercised on devnet, but a named core path is still broken. They are debug challenges, not completed core-flow environments.</p>'+''.join(live_section(x, partial=True) for x in LIVE_PARTIAL)) if LIVE_PARTIAL else '')+'<h2>Status of every lesson</h2>'+summary
 lp=re.sub(r'<main id=main>.*</main>',lambda _:f'<main id=main>{body}</main>',re.sub(r'<!--sc-live-->.*?<!--/sc-live-->','',home,flags=re.S),count=1,flags=re.S) if home and '<main id=main>' in home else None
 if lp:
   lp=re.sub(r'<title>.*?</title>','<title>Live on devnet: verified Solana apps | Sol.College</title>',lp,count=1)
