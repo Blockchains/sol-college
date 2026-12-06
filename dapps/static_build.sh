@@ -3,6 +3,8 @@
 set -euo pipefail
 slug=$1; src=$2; out=$(cd "$(dirname "$0")" && pwd)/static/$slug; rm -rf "$out"; mkdir -p "$out"
 case $slug in
+  raydium-cpmm) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL, against the devnet deployment in dapps/deployed/raydium-cpmm.json
+     cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
   solstage-web) cd "$src" && npm ci --no-audit --no-fund --legacy-peer-deps >/dev/null && npx tsc && npx vite build --base /dapps/$slug/ && cp -r dist/. "$out/";;
   elyse) cd "$src/elyse-app" && npm ci --no-audit --no-fund --legacy-peer-deps >/dev/null && npm run build && cp -r dist/. "$out/";;
   stealthfolio) cd "$src/nextjs" && npm ci --no-audit --no-fund --legacy-peer-deps >/dev/null && cat > next.config.mjs <<C

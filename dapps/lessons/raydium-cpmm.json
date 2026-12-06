@@ -1,0 +1,457 @@
+{
+ "title": "Raydium CPMM: run a constant-product AMM with LP tokens on Devnet",
+ "summary": "Deploy Raydium's production constant-product AMM (CPMM) to Devnet, create its fee config and a SOL/scUSDC pool seeded with 40 SOL, then swap, add and remove liquidity from a browser app built on the program's own IDL.",
+ "what": "Raydium CPMM (`raydium-cp-swap`) is Raydium's constant-product AMM: the pool type behind most new token launches on Raydium, with no OpenBook market and with Token-2022 support. Each pool holds two token vaults and prices every swap on **x·y = k**. Liquidity providers deposit both tokens in the pool's current ratio and receive **LP tokens**, a pro-rata claim on both vaults and on the trade fees that stay in them.\n\nSol.College deployed its own copy of the program to Devnet (program `2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj`), created AMM config 0 (0.25% trade fee, 12% of it to the protocol owner and 4% to the fund owner, 0.15 SOL to create a pool) and a **SOL/scUSDC pool** seeded with **40 Devnet SOL** and 6,000 scUSDC (150 scUSDC per SOL). scUSDC is the same practice stablecoin as the [Orca Whirlpools lesson](/explore/orca-whirlpools/), so you can compare a constant-product pool with a concentrated-liquidity one on the same pair.",
+ "app_note": "A static Vite + TypeScript app in the fork (`solcollege-devnet/app`). Raydium publishes no frontend for this program, so the app is ours: every instruction is built from the program's own IDL (`anchor idl build`) with **@coral-xyz/anchor 0.32.1** and **@solana/web3.js 1.98.4**, and wallets connect through Wallet Standard. The program is upstream code with one off-by-default Cargo feature, `solcollege-devnet`, that swaps in this deployment's program id and makes the Sol.College deployer the admin and fee owner (Raydium's own `DRaycp…` devnet deployment is admin-gated to Raydium's key). Devnet now rejects new SBPF v0–v2 programs (SIMD-0500), so it is built with `--arch v3`.",
+ "try_steps": [
+  {
+   "do": "Get about 0.3 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; faucet.solana.com). Open [the app](/dapps/raydium-cpmm/).",
+   "see": "The **SOL / scUSDC pool** card: price about 143 scUSDC per SOL, about 41 SOL and 5,880 scUSDC in the pool, the LP supply and Trade fee 0.25%."
+  },
+  {
+   "do": "Press **Connect Wallet** and pick your wallet.",
+   "see": "Your SOL and scUSDC balances, then three cards: Swap, Provide liquidity, Your liquidity."
+  },
+  {
+   "do": "Swap: leave **SOL → scUSDC**, type `0.05` and read the quote before pressing **Swap (1% max slippage)**.",
+   "see": "The quote shows what you receive, the 1% floor and the fee taken from your input. After signing, the status line says confirmed with a link to the transaction; your scUSDC balance rises by the quoted amount and the pool price moves down slightly."
+  },
+  {
+   "do": "Switch to **scUSDC → SOL** and swap `2`.",
+   "see": "A second confirmed transaction; you get a little less SOL than 2/price because the fee is taken from the scUSDC you pay."
+  },
+  {
+   "do": "Provide liquidity: type `0.02` SOL and read the matching scUSDC, then press **Add liquidity**.",
+   "see": "Your LP tokens, your pool share (about 0.05%) and what that share is worth in SOL and scUSDC."
+  },
+  {
+   "do": "Type `50` under **Percent of LP to withdraw** and press **Remove liquidity**, then do it again with `100`.",
+   "see": "Your LP drops by half, then to 0; SOL and scUSDC come back to the wallet (SOL is unwrapped in the same transaction)."
+  },
+  {
+   "do": "Open one of your transactions on the explorer and expand the program logs.",
+   "see": "The program's `SwapEvent` / `LpChangeEvent` data and the token transfers between your accounts and the pool vaults `AXLLuHKH…` (WSOL) and `BuMkd4Ks…` (scUSDC)."
+  }
+ ],
+ "diagram": "program  2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj  (upgrade authority = Sol.College admin BP1uw…)\n\nAmmConfig PDA [\"amm_config\", 0u16 BE]   9d4n1sQC…   trade fee 2500/1e6, protocol 12%, fund 4%, create fee 0.15 SOL\n  └─ PoolState PDA [\"pool\", config, WSOL, scUSDC]   7kWGbVw9…\n        token_0_vault PDA [\"pool_vault\", pool, WSOL]     AXLLuHKH…\n        token_1_vault PDA [\"pool_vault\", pool, scUSDC]   BuMkd4Ks…\n        lp_mint PDA [\"pool_lp_mint\", pool]               6cs7jMvM…   (9 decimals)\n        observation PDA [\"observation\", pool]            Cijr3eUf…   (TWAP ring buffer)\nauthority PDA [\"vault_and_lp_mint_auth_seed\"]  DjgGFec4…   owns both vaults, mints and burns LP\n\nswap:     user ──Δx──▶ input vault      output vault ──Δy──▶ user     Δy = (Δx − fee)·y / (x + Δx − fee)\ndeposit:  user ──a0,a1 (rounded up)──▶ vaults        authority mints LP ──▶ user\nwithdraw: user LP ──burn──▶          vaults ──a0,a1 (rounded down)──▶ user",
+ "accounts": [
+  [
+   "AmmConfig",
+   "`[\"amm_config\", index u16 big-endian]` → `9d4n1sQC…`",
+   "Trade, protocol, fund and creator fee rates, create-pool fee, protocol and fund owners. Only the admin key may create one."
+  ],
+  [
+   "PoolState",
+   "`[\"pool\", amm_config, token_0_mint, token_1_mint]` → `7kWGbVw9…` (or any keypair that signs)",
+   "Vault and mint addresses, LP supply, decimals, accrued protocol/fund/creator fees, open time, status bits"
+  ],
+  [
+   "Token vaults",
+   "`[\"pool_vault\", pool, mint]` → `AXLLuHKH…`, `BuMkd4Ks…`",
+   "The pool's two token accounts; reserves = vault balance minus fees owed to the protocol, fund and creator"
+  ],
+  [
+   "LP mint",
+   "`[\"pool_lp_mint\", pool]` → `6cs7jMvM…`",
+   "Pro-rata claim on both reserves; 100 units are never minted out so supply cannot reach 0"
+  ],
+  [
+   "Authority",
+   "`[\"vault_and_lp_mint_auth_seed\"]` → `DjgGFec4…`",
+   "One PDA signs every vault transfer and every LP mint and burn (invoke_signed)"
+  ],
+  [
+   "ObservationState",
+   "`[\"observation\", pool]` → `Cijr3eUf…`",
+   "Cumulative prices sampled on every swap, for TWAP oracles"
+  ],
+  [
+   "Create-pool fee receiver",
+   "WSOL token account `ALddm4rc…` (fixed address in `create_pool_fee_reveiver`)",
+   "Receives the 0.15 SOL create fee as wrapped SOL"
+  ]
+ ],
+ "instructions": [
+  {
+   "name": "`create_amm_config`: the admin sets the fee schedule",
+   "refs": [
+    {
+     "path": "programs/cp-swap/src/lib.rs",
+     "a": 22,
+     "b": 45,
+     "note": "program id and admin under solcollege-devnet"
+    }
+   ],
+   "steps": [
+    "`owner` must equal `admin::ID`. Under `solcollege-devnet` that is the Sol.College deployer, which is why student-1's attempt above failed with InvalidOwner 6001.",
+    "Fee rates are parts per 1,000,000: trade 2,500 = 0.25%. The protocol and fund rates are fractions **of the trade fee** (120,000 = 12%, 40,000 = 4%), not of the swap.",
+    "The config address is a PDA of its index, so `index 0` is the same address for every client that knows the program id."
+   ]
+  },
+  {
+   "name": "`initialize`: create the pool and mint the first LP",
+   "refs": [
+    {
+     "path": "programs/cp-swap/src/instructions/initialize.rs",
+     "a": 20,
+     "b": 64,
+     "note": "accounts: creator, config, authority, pool_state, ordered mints"
+    },
+    {
+     "path": "programs/cp-swap/src/instructions/initialize.rs",
+     "a": 373,
+     "b": 395,
+     "note": "LP = √(x·y), 100 locked"
+    },
+    {
+     "path": "programs/cp-swap/src/instructions/initialize.rs",
+     "a": 443,
+     "b": 488,
+     "note": "pool PDA or signer"
+    }
+   ],
+   "steps": [
+    "`token_0_mint.key() < token_1_mint.key()`: the pair is ordered by raw bytes, so each pair has one canonical pool per config. Here WSOL (`So111…`) sorts before scUSDC.",
+    "The pool account is the PDA `[\"pool\", config, mint0, mint1]`, unless a fresh keypair signs. That allows several pools for the same pair, and clients have to look them up rather than derive them.",
+    "The first LP amount is `√(amount0 · amount1)`: √(40e9 · 6e9) = 15,491,933,384. 100 of those are never minted to the creator, so the pool can never be fully drained back to an empty supply.",
+    "The create fee is a plain SOL transfer into a WSOL account followed by `sync_native`. That is why the receiver must be a WSOL token account and not a wallet, a detail our first bootstrap run hit."
+   ]
+  },
+  {
+   "name": "`swap_base_input`: exact in, minimum out",
+   "refs": [
+    {
+     "path": "programs/cp-swap/src/curve/calculator.rs",
+     "a": 95,
+     "b": 143,
+     "note": "fee from input, then the curve"
+    },
+    {
+     "path": "programs/cp-swap/src/curve/constant_product.rs",
+     "a": 19,
+     "b": 44,
+     "note": "x·y=k both ways"
+    },
+    {
+     "path": "programs/cp-swap/src/instructions/swap_base_input.rs",
+     "a": 140,
+     "b": 182,
+     "note": "slippage, fees, invariant"
+    }
+   ],
+   "steps": [
+    "The trade fee is `ceil(amount_in · 2500 / 1e6)`, taken from the input before pricing. The output is `floor((Δx − fee)·y / (x + Δx − fee))`, so rounding always favours the pool.",
+    "`require_gte!(amount_received, minimum_amount_out, ExceededSlippage)` is the on-chain slippage guard. Our rejected swap asked for 1.5× the quote and failed here with 6005.",
+    "`update_fees` books the protocol and fund shares in `PoolState`; they stay in the vaults but are subtracted from the reserves used for pricing. The rest of the fee raises k, which is how LPs earn.",
+    "`require_gte!(constant_after, constant_before)` re-checks the invariant, and only then are the two transfers made (user → input vault, then the authority PDA signs vault → user)."
+   ]
+  },
+  {
+   "name": "`swap_base_output`: exact out, maximum in",
+   "refs": [
+    {
+     "path": "programs/cp-swap/src/curve/constant_product.rs",
+     "a": 32,
+     "b": 44,
+     "note": "Δx = ceil(x·Δy/(y−Δy))"
+    }
+   ],
+   "steps": [
+    "The inverse question: how much must go in to get exactly Δy out. The curve rounds **up** (`checked_ceil_div`), and the fee is added on top with `calculate_pre_fee_amount`.",
+    "student-1 asked for exactly 0.1 SOL and received exactly 100,000,000 lamports, paying at most the `max_amount_in` it signed for."
+   ]
+  },
+  {
+   "name": "`deposit` and `withdraw`: LP tokens as a pro-rata claim",
+   "refs": [
+    {
+     "path": "programs/cp-swap/src/instructions/deposit.rs",
+     "a": 87,
+     "b": 200,
+     "note": "deposit"
+    },
+    {
+     "path": "programs/cp-swap/src/instructions/withdraw.rs",
+     "a": 99,
+     "b": 190,
+     "note": "withdraw"
+    }
+   ],
+   "steps": [
+    "You name the LP amount you want, not the token amounts. `lp_tokens_to_trading_tokens(lp, supply, r0, r1, Ceiling)` works out what you owe, rounded **up**, and the maxima you signed are the slippage guard.",
+    "Withdraw runs the same function with `Floor`, so what you receive is rounded **down**, and burns your LP. Rounding in the pool's favour on both sides stops anyone minting value through rounding by cycling deposit and withdraw.",
+    "Withdrawing more LP than you hold fails at `require_gte!` on line 106 (2506). That is the third rejection under Proof."
+   ]
+  }
+ ],
+ "innovation": {
+  "title": "one curve, one LP token, no order book",
+  "text": "Raydium's older AMM v4 needed an OpenBook market for every pool. CPMM drops that: a pool is just two vaults, a config and an LP mint, so anyone can create one for about 0.15 SOL plus rent, and Token-2022 mints (transfer fees included) are supported. The cost of that simplicity is capital efficiency. Liquidity is spread over every price from 0 to ∞, so a 0.02 SOL deposit earns 0.05% of every fee, whatever the price. Compare that with the Orca lesson, where the same deposit placed in a narrow range earns a far larger share while the price stays inside it.",
+  "refs": [
+   {
+    "path": "programs/cp-swap/src/curve/constant_product.rs",
+    "a": 19,
+    "b": 30,
+    "note": "the whole pricing rule"
+   }
+  ],
+  "more": [
+   "Price impact is easy to predict: buying Δx moves the price by roughly (1 + Δx/x)². With 41 SOL in the pool a 0.5 SOL swap moves the price about 2.4%.",
+   "Because fees stay in the vaults, an LP's share of k only grows. The LP token is the receipt, and no positions need to be harvested."
+  ]
+ },
+ "frontend": [
+  {
+   "title": "Build instructions from the IDL",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 136,
+     "b": 146,
+     "note": "doSwap: accounts + wrap/unwrap"
+    }
+   ],
+   "steps": [
+    "`new Program(idl, provider)` with a read-only provider is enough to build instructions; the wallet only signs.",
+    "`swapBaseInput(amount, min).accountsPartial({...})` lists every account explicitly: the vaults and mints are chosen by swap direction.",
+    "SOL is not an SPL token: the app creates the WSOL account, transfers lamports and `syncNative`s before the swap, and closes the WSOL account after it, all in one transaction."
+   ]
+  },
+  {
+   "title": "Sign through Wallet Standard and confirm honestly",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 99,
+     "b": 128,
+     "note": "sendIxs"
+    }
+   ],
+   "steps": [
+    "The transaction is serialized unsigned and handed to the wallet's `solana:signTransaction` (or `signAndSendTransaction`) for chain `solana:devnet`.",
+    "After confirmation the app re-reads balances until they change, because the RPC node can lag a slot behind the confirmation."
+   ]
+  }
+ ],
+ "exercises": [
+  {
+   "title": "Derive the pool address yourself",
+   "steps": [
+    "With `@solana/web3.js`, call `PublicKey.findProgramAddressSync([Buffer.from('pool'), config.toBuffer(), WSOL.toBuffer(), scUSDC.toBuffer()], new PublicKey('2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj'))` with config `9d4n1sQCwHh2cTxnx9B5W3WTc4gw9Pms1rB6UekuDsW8`."
+   ],
+   "expect": "`7kWGbVw9rgJf7CFJw1Sg6hALtV8M8wQQ9HvTLwMpFcLv`, the pool the app trades against.",
+   "hint": "The config PDA uses the index as 2 **big-endian** bytes; the pool PDA uses the mints in byte order.",
+   "approach": "Swap the two mints and derive again: you get a different, empty address, which is why the program requires token_0 < token_1."
+  },
+  {
+   "title": "Predict a swap before you sign it",
+   "steps": [
+    "Read the two vault balances from the explorer and subtract the protocol and fund fees shown in `PoolState`.",
+    "Compute `out = floor((Δx − ceil(Δx·0.0025))·y / (x + Δx − ceil(Δx·0.0025)))` for Δx = 0.05 SOL.",
+    "Swap 0.05 SOL in the app."
+   ],
+   "expect": "Your scUSDC balance rises by exactly your number, unless someone else traded in between.",
+   "hint": "Use integer maths in base units (lamports and 1e-6 scUSDC), not floats.",
+   "approach": "The script does the same check after each swap (`check swap_base_input` in the log: received = quote)."
+  },
+  {
+   "title": "See the LP rounding",
+   "steps": [
+    "Deposit 0.02 SOL, then withdraw 100% straight away.",
+    "Compare the SOL and scUSDC you got back with what you put in."
+   ],
+   "expect": "Back by a few base units less than you put in: deposit rounded up and withdraw rounded down, both in the pool's favour.",
+   "hint": "Read `RoundDirection::Ceiling` in deposit.rs and `Floor` in withdraw.rs.",
+   "approach": "Explain why rounding the other way would let a bot drain the pool one base unit at a time."
+  },
+  {
+   "title": "Add swap_base_output to the app",
+   "steps": [
+    "Add an \"I want exactly\" mode to the swap card that calls `swapBaseOutput(maxAmountIn, amountOut)`.",
+    "Quote `max_amount_in` with the inverse formula plus 1%."
+   ],
+   "expect": "A confirmed transaction where you receive exactly the amount you typed.",
+   "hint": "Reuse `swapAccts` from scripts/bootstrap.mjs; only the method and the two arguments change.",
+   "approach": "The script's student-1 run asks for exactly 0.1 SOL and checks it received 100,000,000 lamports."
+  }
+ ],
+ "not_covered": "Exercised end to end: deploy, AMM config, permissionless pool creation with the create fee, seed liquidity, swap_base_input both ways, swap_base_output, deposit, withdraw (50% and 100%) and collect_protocol_fee, from a script and from the hosted UI, plus three on-chain rejections. Not exercised yet: Token-2022 mints, creator fees (initialize_v2, creator fee share), permissioned pools, collect_fund_fee, update_amm_config / update_pool_status, and the TWAP observations as an oracle.",
+ "path_order": 18,
+ "path_stage": 3,
+ "difficulty": "Advanced",
+ "time": "90 min",
+ "objectives": [
+  "Derive the config, pool, vault, LP mint and authority PDAs of a CPMM pool and say what each holds.",
+  "Quote a constant-product swap exactly, including the trade fee and rounding, and check it against a real transaction.",
+  "Explain LP tokens as a pro-rata claim: the √(x·y) first mint, the locked 100 LP, and why deposit rounds up and withdraw down.",
+  "Read three rejected transactions back to the program code that refused them.",
+  "Drive swaps, deposits and withdrawals from a browser with Anchor and Wallet Standard, wrapping and unwrapping SOL in the same transaction."
+ ],
+ "prereqs": [
+  "Phantom on Devnet with about 0.3 practice SOL.",
+  "Comfort with SPL tokens, associated token accounts and PDAs (Stage 1–2 of the [learning path](/lessons/path/)).",
+  "Optional for the build exercises: Node 20+, and Rust + Agave CLI 4.1 for a redeploy."
+ ],
+ "concepts": [
+  "pda",
+  "seeds",
+  "ata",
+  "mint",
+  "token-account",
+  "token-program",
+  "vault",
+  "authority",
+  "invoke-signed",
+  "constant-product",
+  "slippage",
+  "fee",
+  "idl",
+  "oracle"
+ ],
+ "build": {
+  "dir": "programs/cp-swap",
+  "anchor": "1.0.2",
+  "test": "cargo test -p raydium-cp-swap --features solcollege-devnet --lib (21 tests)",
+  "note": "anchor-lang 1.0.2. Built with cargo-build-sbf from Agave 4.1.0 (platform-tools v1.54) for SBPF v3: `cargo-build-sbf --features solcollege-devnet --arch v3`. On-chain bytes match the build (sha256 6817d8b944f26db758a99862ef47c5e72e730ba2da1461c45eec7530914a4146). IDL: `anchor idl build -p raydium_cp_swap -- --features solcollege-devnet`. App: `solcollege-devnet/app` (`npm install && npm run build`). Scripts: `solcollege-devnet/scripts` (`node bootstrap.mjs all`).",
+  "ran": "Program build, IDL build, 21 Rust unit tests, devnet deploy + upgrade, scripts/bootstrap.mjs all, and the hosted-app click-through, all on 2026-12-06."
+ },
+ "functional": "full",
+ "content_version": "2026-12-06.1",
+ "content_review": "2026-12-06",
+ "content_owner": "Sol.College curriculum",
+ "student_outcome": "Swap on and provide liquidity to a real Raydium constant-product pool on Devnet from a browser app, quote each swap exactly from the vault balances, and explain from the program source how fees, LP tokens and rounding keep the pool solvent.",
+ "delivery": "Browser practice + IDL/Anchor code reading + evidence inspection + optional local build and redeploy",
+ "track": "application-lab",
+ "assessment": {
+  "purpose": "Determine whether the student understands constant-product pricing, where trade fees go, what an LP token represents, and how slippage and rounding are enforced on chain.",
+  "criteria": [
+   {
+    "id": "c1",
+    "title": "Quotes a swap",
+    "question": "Given the two reserves and a 0.05 SOL input, what scUSDC amount will the program pay?",
+    "not_yet": "Uses price × amount.",
+    "support": "Correct after reading calculator.rs.",
+    "independent": "Applies the ceil fee to the input and then floor(Δx'·y/(x+Δx')), in base units.",
+    "misconception": "The AMM pays the displayed price for any size."
+   },
+   {
+    "id": "c2",
+    "title": "Explains where fees go",
+    "question": "Where does the 0.25% fee end up, and how does an LP get paid?",
+    "not_yet": "Thinks fees are sent to LPs' wallets.",
+    "support": "Finds update_fees after a hint.",
+    "independent": "16% of the fee is booked for the protocol and fund owners; the rest stays in the vaults, raising k and the value per LP token.",
+    "misconception": "LPs must claim fees like a staking reward."
+   },
+   {
+    "id": "c3",
+    "title": "Explains slippage enforcement",
+    "question": "Which argument enforces your 1% slippage, and what error appears when it is violated?",
+    "not_yet": "Thinks slippage is only checked in the UI.",
+    "support": "Finds minimum_amount_out after the hint.",
+    "independent": "minimum_amount_out is checked with require_gte! after pricing; ExceededSlippage 6005 (see the recorded rejection).",
+    "misconception": "Slippage tolerance is enforced by the wallet."
+   },
+   {
+    "id": "c4",
+    "title": "Separates evidence",
+    "question": "Which signatures on this page prove your own work?",
+    "not_yet": "Cites the Proof signatures as their own.",
+    "support": "Distinguishes after a prompt.",
+    "independent": "Only signatures from their own wallet count; the Proof list is Sol.College's recorded run.",
+    "misconception": "Any successful signature on the lesson page counts as my mastery."
+   }
+  ]
+ },
+ "learning_loop": {
+  "objective": "Explain where an LP's earnings come from, then prove it by depositing and withdrawing in your own wallet.",
+  "predict_question": "You deposit 0.02 SOL of liquidity. Someone then swaps 5 SOL for scUSDC through the pool. You withdraw 100%. Compared with what you put in, you get back:",
+  "predict_options": [
+   {
+    "id": "same",
+    "label": "Exactly the same SOL and scUSDC"
+   },
+   {
+    "id": "moreboth",
+    "label": "More SOL and more scUSDC"
+   },
+   {
+    "id": "shift",
+    "label": "More SOL and less scUSDC, worth a little less than simply holding your deposit at the new price, even after your fee share"
+   }
+  ],
+  "predict_answer": "shift",
+  "predict_why": "The swap added SOL to the vaults and took scUSDC out, so your pro-rata claim shifts toward SOL. The price fell about 20% (41→46 SOL against the same k), and a constant-product position that rebalances into the falling asset is worth about 0.7% less than holding (impermanent loss). Your share of the 0.25% fee, which stays in the vaults, offsets only a small part of that on one swap.",
+  "act": "In practical mode: connect a Devnet wallet, swap a little SOL for scUSDC, add 0.02 SOL of liquidity, note your LP and share, remove 50% then 100%. In observation mode: open the recorded student-1 and hosted-app signatures under Proof.",
+  "inspect": [
+   {
+    "id": "wallet",
+    "label": "Your wallet (short)",
+    "placeholder": "e.g. 7335…"
+   },
+   {
+    "id": "quote",
+    "label": "Quoted vs received scUSDC",
+    "placeholder": "e.g. 7.16 / 7.16"
+   },
+   {
+    "id": "lp",
+    "label": "LP minted",
+    "placeholder": "e.g. 0.0075"
+   },
+   {
+    "id": "share",
+    "label": "Pool share",
+    "placeholder": "e.g. 0.049%"
+   },
+   {
+    "id": "withdraw",
+    "label": "Withdraw signature (short)",
+    "placeholder": "e.g. 5aXJ…"
+   }
+  ],
+  "explain_question": "Why does the program round the tokens you owe on deposit up but the tokens you receive on withdraw down?",
+  "transfer": "A second pool for SOL/scUSDC is created on config 0 by a different wallet using a fresh keypair instead of the PDA. What is the same and what is different about it, and how would the app need to change to trade against it?"
+ },
+ "reference_release": {
+  "fork": "https://github.com/Blockchains/raydium-cp-swap",
+  "commit": "4431ef6732d4a9b6542bddd6fe5db261f34fb5cf",
+  "program": "2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj",
+  "so_sha256": "6817d8b944f26db758a99862ef47c5e72e730ba2da1461c45eec7530914a4146",
+  "toolchain": {
+   "agave": "4.1.0",
+   "platform_tools": "v1.54",
+   "sbpf": "v3",
+   "host_rust": "1.89.0",
+   "anchor_lang": "1.0.2",
+   "node": "22+",
+   "sdk": "@coral-xyz/anchor 0.32.1 + @solana/web3.js 1.98.4 + @solana/spl-token 0.4.13 (app and scripts)"
+  },
+  "practice_identities": [
+   [
+    "admin / deployer / protocol + fund owner",
+    "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+   ],
+   [
+    "pool-creator (script)",
+    "89c9UEUXcWuigLBRNMJoG5c4JU77pm6DbWnQ99xUYCAJ"
+   ],
+   [
+    "student-1 (script)",
+    "see tests/devnet/logs (public key only)"
+   ],
+   [
+    "UI tester",
+    "7335LY5u7ie43jR45L31BgBtSwDy9kD4nVasfm9jL1kd"
+   ]
+  ],
+  "reset": "Delete solcollege-devnet/scripts/state.json, choose a new AMM config index in bootstrap.mjs and run `node bootstrap.mjs bootstrap` for a fresh config and pool; copy the new addresses into app/src/deployment.json and rebuild. The program does not need redeploying.",
+  "backlog": [
+   "A Token-2022 pool with a transfer-fee mint",
+   "Creator fees via initialize_v2",
+   "An exact-out mode in the app (swap_base_output)",
+   "Read the observation ring buffer as a TWAP in the app",
+   "Run the upstream anchor test suite against the fork in CI"
+  ]
+ }
+}

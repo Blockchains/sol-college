@@ -1,0 +1,101 @@
+{
+  "lab_id": "raydium-cpmm",
+  "lab_version": "4431ef6732d4a9b6542bddd6fe5db261f34fb5cf",
+  "upstream": {
+    "repository": "https://github.com/raydium-io/raydium-cp-swap",
+    "commit": "3d69122790e97cd6aff24e8ba95940793773f58c"
+  },
+  "practice_fork": {
+    "repository": "https://github.com/Blockchains/raydium-cp-swap",
+    "commit": "4431ef6732d4a9b6542bddd6fe5db261f34fb5cf",
+    "patch_set": "solcollege-devnet Cargo feature (programs/cp-swap/src/lib.rs + 3 admin id modules)"
+  },
+  "deployment": {
+    "network": "devnet",
+    "program_id": "2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj",
+    "idl_hash": null,
+    "frontend_build_id": "dapps/static/raydium-cpmm"
+  },
+  "verification": {
+    "latest_run_id": "tests/devnet/logs/raydium-cpmm-2026-12-06.jsonl",
+    "test_status": "passed_recorded_test",
+    "verified_date": "2026-12-06",
+    "method": "tests/devnet/raydium-cpmm.mjs",
+    "evidence": {
+      "steps": [
+        [
+          "Deploy raydium_cp_swap.so (630,800 bytes, SBPF v3, sha256 6817d8b9\u2026) as an upgradeable program",
+          "53aERPreaLNS3ogJuRfBKmdvRBWSx5bWX98Txzake8FNaWADJvDuuRJVgHPhGz2LYQEN3qjLeiSS55ajg7AJXCqy"
+        ],
+        [
+          "Upgrade: create-pool fee receiver set to the deployer's WSOL account (current on-chain bytes = build at the pinned commit)",
+          "2zk7FAPufu7XDJWNK4wde1HFkNj4BpneAzB6YHAuLYhmHyNHdd7s5eBQmiewkWDYy58mghAo5pcXmdUbj9nWzNKp"
+        ],
+        [
+          "create_amm_config index 0 by the admin: trade fee 0.25%, protocol 12% and fund 4% of it, create-pool fee 0.15 SOL (config 9d4n1sQC\u2026)",
+          "4M1k6BuVgfQzWJxAugWJCDj5zvqSdVc6Yjk3iaoSYfaj3vdAKffVgVUYQDwTqmvbzsT5nxhiAAk7mRrFjaLAhXg9"
+        ],
+        [
+          "Fund the pool-creator identity 89c9UEUX\u2026: 40.5 SOL + 6,000 scUSDC",
+          "5Let4ULhQjS6CjpccJikEA9XBa35ARt7qyzUNxxcNR7p2yTaac79JhMGbQNgkaEJycSsFo97eQGMWDMM4jiyNyfV"
+        ],
+        [
+          "pool-creator wraps 40 SOL to WSOL",
+          "4SgCD9yMcZ9w3ZniPTGmr5bS3VK6b96oVj8ZB2uNf9BbSrYksxA6cQY46R9XR69TSoHbAfFuphkjjDbfyJdp447H"
+        ],
+        [
+          "initialize: SOL/scUSDC pool 7kWGbVw9\u2026 seeded with 40 SOL + 6,000 scUSDC (150 scUSDC per SOL); 15,491,933,384 LP = \u221a(x\u00b7y), 100 locked; 0.15 SOL create fee paid",
+          "5icC3TsFePbW8feS3x87sB3awQEH5A1KUyVV4Tx4t34HU92k2ySGC9T82WzeEJMqhmTCdrz2sfZztget2fGkV1or"
+        ],
+        [
+          "student-1 swap_base_input 0.5 SOL \u2192 72.091495 scUSDC (received = quote exactly)",
+          "48jkj46SA67yyuNwfjeXGRF97DFpJkHx9EqvE2Zezg2tnQREmJuVsLPeVMkaKCS1vRcb8d9MSMNACka1EPAHuWUT"
+        ],
+        [
+          "student-1 swap_base_output: exactly 0.1 SOL out (max 14.492504 scUSDC in)",
+          "cHnumLrf3AFieEw65f3JYyTvtTYTkvz6aKPWq3S5ZghsQQ3Movzeh27JLzoRxxX9uy4u76tQAjjipkvtod5ns1z"
+        ],
+        [
+          "student-1 deposit: mint 75,755,916 LP for \u22480.2 SOL + matching scUSDC",
+          "2MErrYgrbv5xkCmRDP5gqhLTByr2tVh4jaWvyUy58WHE9bsKknZQfGjRoNfgq2Z6TNeWSudJESoR3tqQz9krSVDE"
+        ],
+        [
+          "student-1 withdraw 37,877,958 LP (half)",
+          "26QY54BuQWA8j66LYj3TSTAHJDiRKBXhbkuAParpdqwNSL7uNZpw1DotPkuYnWPfGKS5dbKfXofQQMDJXFk65eRL"
+        ],
+        [
+          "collect_protocol_fee by the protocol owner (admin)",
+          "j7YFBPNoppUEHQwYQ6mGEGYnKLiNGLb4MbmRhFvumgjY1w9pTxWuM1JrU2tJ4PmgvDWaxrPnHk8oRwFSMDdB1Aj"
+        ],
+        [
+          "Hosted app, injected test wallet 7335LY5u\u2026: swap 0.05 SOL \u2192 scUSDC",
+          "5Cy6FYthRspY9fsVgLt7Q5Hf4fKRXTbyDKoZ9ddZNeuXrpLeUwJPRuwQXeMDztzUiTQyeegueA9bwfEtPCuFDaQg"
+        ],
+        [
+          "Hosted app: swap 2 scUSDC \u2192 SOL",
+          "4zfXd4ZuyPjvrDyLZhFbNypQJXpGs5HFmG8rdfGZ4zVXEa3jvUJtwYVmFoa7T8inRsGSeGhFGNdqh8MvF1KRAYC2"
+        ],
+        [
+          "Hosted app: add liquidity with 0.02 SOL",
+          "3EsQ6agmXn7u8UafG2FMsL5CCnZMe6KdfMZLu6HDtkCbJ3EQJYrLEFXX34DEscCi5Mb5CqTLR2YLH2YBqz2T1j3t"
+        ],
+        [
+          "Hosted app: remove 50% of the LP",
+          "5hVPJVZNXrd5zQDHMZ9g6rimtVa9fWCcQ3iBzJNav91Kz36nZsM3SE2LB3QCuYkKQzaMWA2Av9FaoKM9pCgEGHv5"
+        ],
+        [
+          "Hosted app: remove the remaining 100%",
+          "5aXJyHg9fHW5YHBNJ1cVd1scVmWRztMVYdqTPhFh7KB68EfbL8QmJ8qo1Xsm8X4z13rnwzGwyqvAC4pePqbXdiiz"
+        ]
+      ],
+      "functional_evidence": "Program deployed and byte-identical to the build at the pinned commit; config and a 40 SOL SOL/scUSDC pool created; swap_base_input, swap_base_output, deposit, withdraw and collect_protocol_fee landed on devnet from a script, and swaps, add and remove liquidity from the hosted app; three on-chain rejections recorded.",
+      "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py raydium) against the same static build served locally: read the pool price and reserves, connected, swapped 0.05 SOL \u2192 scUSDC and 2 scUSDC \u2192 SOL, added liquidity with 0.02 SOL (LP, pool share and worth shown), removed 50% then 100%; every action showed 'confirmed' with its signature; a 0 amount and a remove with no LP were refused before signing; no horizontal scroll at 320 px.",
+      "log": "tests/devnet/logs/raydium-cpmm-2026-12-06.jsonl"
+    }
+  },
+  "limitations": [
+    "Token-2022 pools, creator fees (initialize_v2 / creator fee share), permissioned pools (initialize_with_permission), swap_base_output from the browser, fund-fee collection and pool status flags exist in the program but are not exercised in the app. The upstream TypeScript (anchor test) suite was not run; the program's 21 Rust unit tests pass at this commit."
+  ],
+  "standard_limitation": "Practice-environment evidence records specified behaviour under stated conditions. It is not a security audit, a guarantee of current availability or an endorsement of production use.",
+  "practice_boundary": "This exercise applies only to the environment identified on this page. It does not authorise testing the original project or any production deployment."
+}

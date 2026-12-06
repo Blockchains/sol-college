@@ -1,0 +1,116 @@
+{
+ "slug": "raydium-cpmm",
+ "cluster": "devnet",
+ "program": "raydium_cp_swap",
+ "idl": "https://github.com/Blockchains/raydium-cp-swap/blob/4431ef6732d4a9b6542bddd6fe5db261f34fb5cf/solcollege-devnet/idl.json",
+ "devnet": "2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj",
+ "programs": {
+  "raydium_cp_swap": "2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj"
+ },
+ "steps": [
+  {
+   "cmd": "cargo-build-sbf --features solcollege-devnet --arch v3 (Agave 4.1.0, platform-tools v1.54)",
+   "exit": 0,
+   "tail": [
+    "raydium_cp_swap.so 630800 bytes sha256 6817d8b944f26db758a99862ef47c5e72e730ba2da1461c45eec7530914a4146"
+   ]
+  },
+  {
+   "cmd": "solana program deploy raydium_cp_swap.so --program-id <raydium-cpmm keypair> --max-len 1000000 -u devnet",
+   "exit": 0,
+   "tail": [
+    "Program Id: 2R1viURd3pk5BHihBEZHBZr6RncBmXQ7EzKLbunne6rj",
+    "Signature: 53aERPreaLNS3ogJuRfBKmdvRBWSx5bWX98Txzake8FNaWADJvDuuRJVgHPhGz2LYQEN3qjLeiSS55ajg7AJXCqy"
+   ]
+  },
+  {
+   "cmd": "solana program deploy raydium_cp_swap.so --program-id <raydium-cpmm keypair> -u devnet (upgrade: WSOL fee receiver)",
+   "exit": 0,
+   "tail": [
+    "Signature: 2zk7FAPufu7XDJWNK4wde1HFkNj4BpneAzB6YHAuLYhmHyNHdd7s5eBQmiewkWDYy58mghAo5pcXmdUbj9nWzNKp"
+   ]
+  }
+ ],
+ "accounts": {
+  "amm_config_0": "9d4n1sQCwHh2cTxnx9B5W3WTc4gw9Pms1rB6UekuDsW8",
+  "pool_sol_scusdc": "7kWGbVw9rgJf7CFJw1Sg6hALtV8M8wQQ9HvTLwMpFcLv",
+  "lp_mint": "6cs7jMvMbjbCEpSzXXGA39k9APCuQowMo6vsSb6vsG78",
+  "token_0_vault_wsol": "AXLLuHKHeXNcGrBweHXVhtJp46LHazXay9oDxq7zf7u3",
+  "token_1_vault_scusdc": "BuMkd4KsyTgsmmE7eXTPYwgkiX6WgChYb68rmWvrUYEb",
+  "observation": "Cijr3eUfHCC9hmdzo3hw8vkkuWr26kqwU1thLdHVbrZz",
+  "authority_pda": "DjgGFec4Pj28B9HvXXxSKW5DPj8mdwvoW4s64DEcvYSg",
+  "create_pool_fee_receiver": "ALddm4rcAzcFhkdQDq6VtyGjbn2KE8z3qWdPPG8KD6yc",
+  "pool_creator": "89c9UEUXcWuigLBRNMJoG5c4JU77pm6DbWnQ99xUYCAJ",
+  "scusdc_mint": "8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb",
+  "program_data": "2ZuSU8DK4rNKM4AQA31Cm2aVHCX5Q9Z6bqAAN91ACzQe",
+  "upgrade_authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+ },
+ "sigs": [
+  {
+   "label": "Deploy raydium_cp_swap.so (630,800 bytes, SBPF v3, sha256 6817d8b9…) as an upgradeable program",
+   "sig": "53aERPreaLNS3ogJuRfBKmdvRBWSx5bWX98Txzake8FNaWADJvDuuRJVgHPhGz2LYQEN3qjLeiSS55ajg7AJXCqy"
+  },
+  {
+   "label": "Upgrade: create-pool fee receiver set to the deployer's WSOL account (current on-chain bytes = build at the pinned commit)",
+   "sig": "2zk7FAPufu7XDJWNK4wde1HFkNj4BpneAzB6YHAuLYhmHyNHdd7s5eBQmiewkWDYy58mghAo5pcXmdUbj9nWzNKp"
+  },
+  {
+   "label": "create_amm_config index 0 by the admin: trade fee 0.25%, protocol 12% and fund 4% of it, create-pool fee 0.15 SOL (config 9d4n1sQC…)",
+   "sig": "4M1k6BuVgfQzWJxAugWJCDj5zvqSdVc6Yjk3iaoSYfaj3vdAKffVgVUYQDwTqmvbzsT5nxhiAAk7mRrFjaLAhXg9"
+  },
+  {
+   "label": "Fund the pool-creator identity 89c9UEUX…: 40.5 SOL + 6,000 scUSDC",
+   "sig": "5Let4ULhQjS6CjpccJikEA9XBa35ARt7qyzUNxxcNR7p2yTaac79JhMGbQNgkaEJycSsFo97eQGMWDMM4jiyNyfV"
+  },
+  {
+   "label": "pool-creator wraps 40 SOL to WSOL",
+   "sig": "4SgCD9yMcZ9w3ZniPTGmr5bS3VK6b96oVj8ZB2uNf9BbSrYksxA6cQY46R9XR69TSoHbAfFuphkjjDbfyJdp447H"
+  },
+  {
+   "label": "initialize: SOL/scUSDC pool 7kWGbVw9… seeded with 40 SOL + 6,000 scUSDC (150 scUSDC per SOL); 15,491,933,384 LP = √(x·y), 100 locked; 0.15 SOL create fee paid",
+   "sig": "5icC3TsFePbW8feS3x87sB3awQEH5A1KUyVV4Tx4t34HU92k2ySGC9T82WzeEJMqhmTCdrz2sfZztget2fGkV1or"
+  },
+  {
+   "label": "student-1 swap_base_input 0.5 SOL → 72.091495 scUSDC (received = quote exactly)",
+   "sig": "48jkj46SA67yyuNwfjeXGRF97DFpJkHx9EqvE2Zezg2tnQREmJuVsLPeVMkaKCS1vRcb8d9MSMNACka1EPAHuWUT"
+  },
+  {
+   "label": "student-1 swap_base_output: exactly 0.1 SOL out (max 14.492504 scUSDC in)",
+   "sig": "cHnumLrf3AFieEw65f3JYyTvtTYTkvz6aKPWq3S5ZghsQQ3Movzeh27JLzoRxxX9uy4u76tQAjjipkvtod5ns1z"
+  },
+  {
+   "label": "student-1 deposit: mint 75,755,916 LP for ≈0.2 SOL + matching scUSDC",
+   "sig": "2MErrYgrbv5xkCmRDP5gqhLTByr2tVh4jaWvyUy58WHE9bsKknZQfGjRoNfgq2Z6TNeWSudJESoR3tqQz9krSVDE"
+  },
+  {
+   "label": "student-1 withdraw 37,877,958 LP (half)",
+   "sig": "26QY54BuQWA8j66LYj3TSTAHJDiRKBXhbkuAParpdqwNSL7uNZpw1DotPkuYnWPfGKS5dbKfXofQQMDJXFk65eRL"
+  },
+  {
+   "label": "collect_protocol_fee by the protocol owner (admin)",
+   "sig": "j7YFBPNoppUEHQwYQ6mGEGYnKLiNGLb4MbmRhFvumgjY1w9pTxWuM1JrU2tJ4PmgvDWaxrPnHk8oRwFSMDdB1Aj"
+  },
+  {
+   "label": "Hosted app, injected test wallet 7335LY5u…: swap 0.05 SOL → scUSDC",
+   "sig": "5Cy6FYthRspY9fsVgLt7Q5Hf4fKRXTbyDKoZ9ddZNeuXrpLeUwJPRuwQXeMDztzUiTQyeegueA9bwfEtPCuFDaQg"
+  },
+  {
+   "label": "Hosted app: swap 2 scUSDC → SOL",
+   "sig": "4zfXd4ZuyPjvrDyLZhFbNypQJXpGs5HFmG8rdfGZ4zVXEa3jvUJtwYVmFoa7T8inRsGSeGhFGNdqh8MvF1KRAYC2"
+  },
+  {
+   "label": "Hosted app: add liquidity with 0.02 SOL",
+   "sig": "3EsQ6agmXn7u8UafG2FMsL5CCnZMe6KdfMZLu6HDtkCbJ3EQJYrLEFXX34DEscCi5Mb5CqTLR2YLH2YBqz2T1j3t"
+  },
+  {
+   "label": "Hosted app: remove 50% of the LP",
+   "sig": "5hVPJVZNXrd5zQDHMZ9g6rimtVa9fWCcQ3iBzJNav91Kz36nZsM3SE2LB3QCuYkKQzaMWA2Av9FaoKM9pCgEGHv5"
+  },
+  {
+   "label": "Hosted app: remove the remaining 100%",
+   "sig": "5aXJyHg9fHW5YHBNJ1cVd1scVmWRztMVYdqTPhFh7KB68EfbL8QmJ8qo1Xsm8X4z13rnwzGwyqvAC4pePqbXdiiz"
+  }
+ ],
+ "verified": "2026-12-06",
+ "mainnet": null
+}
