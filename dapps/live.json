@@ -6633,7 +6633,8 @@
     "flow": "tests/devnet/raydium-cpmm.mjs",
     "log": "tests/devnet/logs/raydium-cpmm-2026-12-06.jsonl",
     "browser_flow": "tests/devnet/wallet_click.py (app: raydium)",
-    "browser_log": "tests/devnet/logs/ui-clicks-raydium-cpmm-2026-12-06-local.jsonl",
+    "browser_log": "tests/devnet/logs/ui-clicks-raydium-cpmm-2026-12-06.jsonl",
+    "browser_log_local": "tests/devnet/logs/ui-clicks-raydium-cpmm-2026-12-06-local.jsonl",
     "verified": "2026-12-06",
     "steps": [
       [
@@ -6682,23 +6683,23 @@
       ],
       [
         "Hosted app, injected test wallet 7335LY5u\u2026: swap 0.05 SOL \u2192 scUSDC",
-        "5Cy6FYthRspY9fsVgLt7Q5Hf4fKRXTbyDKoZ9ddZNeuXrpLeUwJPRuwQXeMDztzUiTQyeegueA9bwfEtPCuFDaQg"
+        "2FwBFqBkYYyf3cYD57DWVtKizn2V1EKGNpfYgt97onQ8gPkGSeYYcNGja9qexvgn3UYuk89QxQqrHguJ9FY4FzpW"
       ],
       [
         "Hosted app: swap 2 scUSDC \u2192 SOL",
-        "4zfXd4ZuyPjvrDyLZhFbNypQJXpGs5HFmG8rdfGZ4zVXEa3jvUJtwYVmFoa7T8inRsGSeGhFGNdqh8MvF1KRAYC2"
+        "4nUn3o2FETAmhcX5tQRYo159HhTozWtV1JMbnTggEPeKXtyv2HytHVHsoyYFgt1XWEnUnJVBAyZnExP2Z6Qp3cKp"
       ],
       [
         "Hosted app: add liquidity with 0.02 SOL",
-        "3EsQ6agmXn7u8UafG2FMsL5CCnZMe6KdfMZLu6HDtkCbJ3EQJYrLEFXX34DEscCi5Mb5CqTLR2YLH2YBqz2T1j3t"
+        "3Nrqt2Wi54tRgr7bNd71pq2qJCANpGJ5G4FpprK3N867Wam3dVxfCNAj5PAdBHBXFEpRqT2L6BypMdsjmZcH7svt"
       ],
       [
         "Hosted app: remove 50% of the LP",
-        "5hVPJVZNXrd5zQDHMZ9g6rimtVa9fWCcQ3iBzJNav91Kz36nZsM3SE2LB3QCuYkKQzaMWA2Av9FaoKM9pCgEGHv5"
+        "8RJfioqYh9hoYzKUxTzaTnP9kLqZ6ch2Uv7Zhjpy2F3PE6F223kbM9t62Vbc1DhP9EPu5SN1UeD6iQeMY5oC4Sa"
       ],
       [
         "Hosted app: remove the remaining 100%",
-        "5aXJyHg9fHW5YHBNJ1cVd1scVmWRztMVYdqTPhFh7KB68EfbL8QmJ8qo1Xsm8X4z13rnwzGwyqvAC4pePqbXdiiz"
+        "5chEMRTdsLdBsDY5YhwocgxftFEWNPwwjQjA8mbBozQKD238ntxKHYyN9Sr53gxx9k3jbeysojms5izsKmDQ7PYD"
       ]
     ],
     "negative": [
@@ -6707,7 +6708,7 @@
       "withdraw of more LP than the wallet holds is rejected on-chain: RequireGteViolated 2506, withdraw.rs:106 (4GGYgZnq3xadVNzjMvhThozBbMaCVeosnFSjB9SdKemvAAgjZta7hhrrfmfNAHghYVe6orWLtBhFsUCQDvxH8cBS)",
       "Hosted app refuses a 0 swap amount and a remove with no LP held before asking the wallet to sign (client-side guards, recorded in the UI log)"
     ],
-    "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py raydium) against the same static build served locally: read the pool price and reserves, connected, swapped 0.05 SOL \u2192 scUSDC and 2 scUSDC \u2192 SOL, added liquidity with 0.02 SOL (LP, pool share and worth shown), removed 50% then 100%; every action showed 'confirmed' with its signature; a 0 amount and a remove with no LP were refused before signing; no horizontal scroll at 320 px.",
+    "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py raydium) against the hosted app at https://sol.college/dapps/raydium-cpmm/ (a first run against the same build served locally is in ui-clicks-raydium-cpmm-2026-12-06-local.jsonl): read the pool price and reserves, connected, swapped 0.05 SOL \u2192 scUSDC and 2 scUSDC \u2192 SOL, added liquidity with 0.02 SOL (LP, pool share and worth shown), removed 50% then 100%; every action showed 'confirmed' with its signature; a 0 amount and a remove with no LP were refused before signing; no horizontal scroll at 320 px.",
     "limits": "Token-2022 pools, creator fees (initialize_v2 / creator fee share), permissioned pools (initialize_with_permission), swap_base_output from the browser, fund-fee collection and pool status flags exist in the program but are not exercised in the app. The upstream TypeScript (anchor test) suite was not run; the program's 21 Rust unit tests pass at this commit.",
     "functional": "full",
     "functional_evidence": "Program deployed and byte-identical to the build at the pinned commit; config and a 40 SOL SOL/scUSDC pool created; swap_base_input, swap_base_output, deposit, withdraw and collect_protocol_fee landed on devnet from a script, and swaps, add and remove liquidity from the hosted app; three on-chain rejections recorded."
