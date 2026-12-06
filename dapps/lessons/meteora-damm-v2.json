@@ -1,0 +1,464 @@
+{
+ "title": "Meteora DAMM v2: run a dynamic AMM with NFT liquidity positions on Devnet",
+ "summary": "Deploy Meteora's DAMM v2 (cp-amm) to Devnet, then whitelist an operator, create a fee config and a SOL/scUSDC pool seeded with 40 SOL. From a browser app built on the program's IDL, you swap, open a position NFT, claim its fees and remove liquidity.",
+ "what": "Meteora DAMM v2 (`cp-amm`) is Meteora's second-generation constant-product AMM. It is the pool behind Meteora's launch pools and DBC graduations. It differs from the Raydium CPMM lesson in three ways you can see on chain. Liquidity is held in **positions** owned by a Token-2022 NFT, not in a fungible LP token. Prices are stored as a **Q64.64 sqrt price** with an optional price range. And each position **claims** its fees, which do not sit in the vaults and raise k.\n\nSol.College deployed its own copy of the program to Devnet (program `EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17`). The admin whitelisted an **operator** with the CreateConfigKey permission, and the operator created static config 0: a flat 0.25% fee, the full price range, and fees collected in both tokens. A different wallet then created a **SOL/scUSDC pool** on that config, seeded with **40 Devnet SOL** and 6,000 scUSDC (150 scUSDC per SOL). scUSDC is the same practice stablecoin as the [Raydium CPMM](/explore/raydium-cpmm/) and [Orca Whirlpools](/explore/orca-whirlpools/) lessons, so you can compare the three AMMs on the same pair.",
+ "app_note": "This is a static Vite + TypeScript app in the fork (`solcollege-devnet/app`). Meteora's own SDK builds instructions only for Meteora's program id, so the app builds every instruction from this deployment's IDL with **@coral-xyz/anchor 0.32.1**. It uses **@meteora-ag/cp-amm-sdk 1.5.1** only for the maths: swap quotes, deposit and withdraw amounts, and unclaimed fees. The program is upstream code with one off-by-default Cargo feature, `solcollege-devnet`, that swaps in this deployment's program id and makes the Sol.College deployer the admin. Devnet now rejects new SBPF v0–v2 programs (SIMD-0500), so it is built with `--arch v3`.",
+ "try_steps": [
+  {
+   "do": "Get about 0.3 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; faucet.solana.com). Open [the app](/dapps/meteora-damm-v2/).",
+   "see": "The **SOL / scUSDC pool** card shows a price of about 146 scUSDC per SOL, about 40.6 SOL and 5,940 scUSDC in the pool, the pool's total liquidity, a 0.25% trade fee and the full price range."
+  },
+  {
+   "do": "Press **Connect Wallet** and pick your wallet.",
+   "see": "Your SOL and scUSDC balances appear, then three cards: Swap, Provide liquidity and Your position."
+  },
+  {
+   "do": "Swap: leave **SOL → scUSDC** selected, type `0.05`, read the quote, then press **Swap (1% max slippage)**.",
+   "see": "The quote shows what you receive, the 1% floor and the fee. In this pool's both-token mode the fee comes out of the scUSDC you receive. After you sign, the status line says confirmed and links to the transaction."
+  },
+  {
+   "do": "Switch to **scUSDC → SOL** and swap `2`.",
+   "see": "A second confirmed transaction. This time the fee is taken in SOL, the output token."
+  },
+  {
+   "do": "Provide liquidity: type `0.02` SOL, read the matching scUSDC, then press **Add liquidity**.",
+   "see": "One transaction mints your **position NFT** (Token-2022) and deposits into it. **Your position** shows the NFT, its liquidity, a pool share of about 0.05%, and what the position is worth."
+  },
+  {
+   "do": "Swap a few more times in either direction, then look at **Unclaimed fees**, and press **Claim fees**.",
+   "see": "Your share of the fees grows with each swap. Claiming sends it to your wallet, the pool price does not move, and the unclaimed amount returns to 0."
+  },
+  {
+   "do": "Type `50` under **Percent of liquidity to remove** and press **Remove liquidity**. Then do it again with `100`.",
+   "see": "First the position's liquidity halves. Then the position is closed and its NFT burned, the position rent comes back, and the card reads **none yet**."
+  }
+ ],
+ "diagram": "program  EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17  (upgrade authority = Sol.College admin BP1uw…)\n\nOperator PDA [\"operator\", whitelisted]   215NpdjJ…   permission bit 0 = CreateConfigKey\nConfig PDA [\"config\", 0u64 LE]   5YMLhxGK…   base fee 2,500,000/1e9, sqrt range MIN..MAX, collect_fee_mode 0\n  └─ Pool PDA [\"pool\", config, max(mintA,mintB), min(mintA,mintB)]   44uZMymm…   A = WSOL, B = scUSDC\n        token_a_vault PDA [\"token_vault\", WSOL, pool]     CFBwfMu3…\n        token_b_vault PDA [\"token_vault\", scUSDC, pool]   5Wr32GHW…\n        Position PDA [\"position\", nft_mint]  ◀── owned by whoever holds the Token-2022 NFT in [\"position_nft_account\", nft_mint]\npool_authority PDA [\"pool_authority\"]  BYmHWu7Q…   owns the vaults, is mint authority of every position NFT\n\nswap2:      user ──amount_in──▶ input vault     output vault ──out − fee──▶ user    (sqrt price moves; fee_per_liquidity += 80% of fee / L)\nadd:        user ──a,b (rounded up)──▶ vaults      position.liquidity += ΔL\nclaim fee:  vaults ──position.liquidity × (fee_per_liquidity − checkpoint)──▶ NFT holder\nremove:     position.liquidity −= ΔL        vaults ──a,b (rounded down)──▶ user",
+ "accounts": [
+  [
+   "Operator",
+   "`[\"operator\", whitelisted_address]` → `215NpdjJ…`",
+   "A whitelisted address and a 128-bit permission mask. Only the admin creates one, and only an operator with CreateConfigKey can create configs."
+  ],
+  [
+   "Config",
+   "`[\"config\", index u64 little-endian]` → `5YMLhxGK…`",
+   "Fee parameters, price range, activation type, collect-fee mode and an optional pool-creator authority that every pool on the config inherits"
+  ],
+  [
+   "Pool",
+   "`[\"pool\", config, max(mint), min(mint)]` → `44uZMymm…`",
+   "Sqrt price and range, total liquidity, fee-per-liquidity accumulators, protocol fees owed, token amounts, reward slots and metrics"
+  ],
+  [
+   "Token vaults",
+   "`[\"token_vault\", mint, pool]` → `CFBwfMu3…`, `5Wr32GHW…`",
+   "The pool's two token accounts, both owned by the pool authority"
+  ],
+  [
+   "Position",
+   "`[\"position\", nft_mint]`",
+   "Unlocked, vested and permanently locked liquidity, fee checkpoints, pending fees and rewards. Whoever holds the NFT controls it."
+  ],
+  [
+   "Position NFT account",
+   "`[\"position_nft_account\", nft_mint]`",
+   "A Token-2022 account holding the single NFT. Transfer the NFT and you transfer the position."
+  ],
+  [
+   "Pool authority",
+   "`[\"pool_authority\"]` → `BYmHWu7Q…`",
+   "One PDA that signs every vault transfer and mints every position NFT"
+  ]
+ ],
+ "instructions": [
+  {
+   "name": "`create_operator_account` and `create_config`: who may set fee schedules",
+   "refs": [
+    {
+     "path": "programs/cp-amm/src/instructions/admin/auth.rs",
+     "a": 1,
+     "b": 27,
+     "note": "admin key under solcollege-devnet"
+    },
+    {
+     "path": "programs/cp-amm/src/access_control.rs",
+     "a": 26,
+     "b": 39,
+     "note": "is_valid_operator_role"
+    },
+    {
+     "path": "programs/cp-amm/src/instructions/operator/ix_create_static_config.rs",
+     "a": 47,
+     "b": 130,
+     "note": "static config validation"
+    }
+   ],
+   "steps": [
+    "The admin key (under `solcollege-devnet`, the Sol.College deployer) creates an **operator** account for an address, with a permission bitmask. Bit 0 is CreateConfigKey.",
+    "`create_config` checks that the signer is that operator and that the bit is set. That is why student-1's attempt failed with InvalidPermission 6054.",
+    "The base fee is 27 bytes of Borsh-encoded fee-time-scheduler data. With 0 periods it is a flat `cliff_fee_numerator` per 1e9: 2,500,000 = 0.25%."
+   ]
+  },
+  {
+   "name": "`initialize_pool`: create the pool and its first position",
+   "refs": [
+    {
+     "path": "programs/cp-amm/src/instructions/initialize_pool/ix_initialize_pool.rs",
+     "a": 48,
+     "b": 183,
+     "note": "accounts"
+    },
+    {
+     "path": "programs/cp-amm/src/instructions/initialize_pool/ix_initialize_pool.rs",
+     "a": 184,
+     "b": 384,
+     "note": "handler"
+    }
+   ],
+   "steps": [
+    "The pool PDA sorts the two mints, so SOL/scUSDC and scUSDC/SOL on the same config are the same address. Token A is whichever mint the creator passes first.",
+    "The creator chooses `liquidity` and `sqrt_price`, and the program pulls the token amounts they imply, rounded up. Here sqrt_price = √(6,000e6 / 40e9) · 2^64.",
+    "The creator also gets a position NFT. Pool creation and the first position are one instruction."
+   ]
+  },
+  {
+   "name": "`create_position` + `add_liquidity`: liquidity as an NFT",
+   "refs": [
+    {
+     "path": "programs/cp-amm/src/instructions/ix_create_position.rs",
+     "a": 78,
+     "b": 169,
+     "note": "mint NFT, init position"
+    },
+    {
+     "path": "programs/cp-amm/src/instructions/ix_add_liquidity.rs",
+     "a": 73,
+     "b": 184,
+     "note": "add_liquidity"
+    },
+    {
+     "path": "programs/cp-amm/src/liquidity_handler/concentrated_liquidity.rs",
+     "a": 270,
+     "b": 346,
+     "note": "amounts from ΔL"
+    }
+   ],
+   "steps": [
+    "`create_position` takes a fresh keypair as the NFT mint (it signs), creates a Token-2022 mint whose authority is the pool authority, mints 1 to a PDA token account owned by you, and creates the Position PDA.",
+    "`add_liquidity(ΔL, max_a, max_b)` computes the tokens owed for ΔL at the current sqrt price, rounded up, and fails if either exceeds your maximum. That maximum is your slippage guard.",
+    "Unlike LP tokens, two positions in the same pool are separate accounts with separate fee checkpoints."
+   ]
+  },
+  {
+   "name": "`swap2`: exact-in, partial fill and exact-out in one instruction",
+   "refs": [
+    {
+     "path": "programs/cp-amm/src/instructions/swap/ix_swap.rs",
+     "a": 42,
+     "b": 100,
+     "note": "SwapParameters2 + accounts"
+    },
+    {
+     "path": "programs/cp-amm/src/instructions/swap/swap_exact_in.rs",
+     "a": 1,
+     "b": 56,
+     "note": "exact in + slippage"
+    }
+   ],
+   "steps": [
+    "`swap_mode` 0 is exact-in (amount_0 in, amount_1 minimum out), 1 is partial fill, and 2 is exact-out (amount_0 out, amount_1 maximum in).",
+    "`swap` and `swap2` run in a pinocchio fast path in `entrypoint.rs`. The Anchor handlers are stubs that exist only for the IDL.",
+    "The fee is taken from the output token in both-token mode. 20% of it is booked as protocol fee and the rest raises fee-per-liquidity."
+   ]
+  },
+  {
+   "name": "`claim_position_fee` and `remove_liquidity`",
+   "refs": [
+    {
+     "path": "programs/cp-amm/src/instructions/ix_claim_position_fee.rs",
+     "a": 13,
+     "b": 138,
+     "note": "claim"
+    },
+    {
+     "path": "programs/cp-amm/src/instructions/ix_remove_liquidity.rs",
+     "a": 78,
+     "b": 206,
+     "note": "remove"
+    }
+   ],
+   "steps": [
+    "Pending fee = liquidity × (fee_per_liquidity − checkpoint) ≫ 128. Claiming moves the checkpoint and transfers the fee to the NFT holder. Signing without holding the NFT fails with InvalidAuthority.",
+    "`remove_liquidity(ΔL, min_a, min_b)` rounds the tokens you receive down. Removing more than the position holds fails with InsufficientLiquidity 6023.",
+    "`close_position` requires zero liquidity, zero pending fees and zero pending rewards. It burns the NFT and returns the rent of the position, the NFT mint and the NFT account."
+   ]
+  }
+ ],
+ "innovation": {
+  "title": "positions instead of LP tokens, claimed fees instead of compounded fees",
+  "text": "An LP token can't remember when you joined, so CPMM fees have to stay in the vaults and raise k for everyone. DAMM v2 gives each deposit a position with its own fee checkpoint. Fees go into a global fee-per-liquidity accumulator, which each position compares with its own checkpoint when it claims. This lets one pool support positions that are locked, vested or permanently locked (useful for launch liquidity), positions split between two owners, and delegated management. It also allows fee schedules that change over time, set by the config the pool was created on. The price range is optional: with the full range the pool behaves like x·y=k, and with a narrower range the same liquidity is concentrated.",
+  "refs": [
+   {
+    "path": "programs/cp-amm/src/state/position.rs",
+    "a": 354,
+    "b": 363,
+    "note": "is_empty: what closing requires"
+   }
+  ],
+  "more": [
+   "In both-token mode the fee is charged on the output side, so a SOL → scUSDC swap pays its fee in scUSDC. The Raydium CPMM lesson takes it from the input.",
+   "The pool records `token_a_amount` and `token_b_amount` itself, so its reserves exclude fees owed to positions and the protocol without any vault arithmetic."
+  ]
+ },
+ "frontend": [
+  {
+   "title": "Build instructions from this deployment's IDL",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 154,
+     "b": 178,
+     "note": "doSwap / doDeposit"
+    }
+   ],
+   "steps": [
+    "`new Program(idl, provider)` with a read-only provider builds instructions. The wallet only signs.",
+    "The SDK's own builders hard-code Meteora's program id, so the app uses only its pure functions: `getQuote2`, `getDepositQuote`, `getWithdrawQuote` and `getUnClaimLpFee`.",
+    "The first deposit adds `create_position` to the same transaction. The new NFT mint keypair signs it locally (`tx.partialSign`) before the wallet signs."
+   ]
+  },
+  {
+   "title": "Find your positions",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 53,
+     "b": 62,
+     "note": "findPosition"
+    }
+   ],
+   "steps": [
+    "List your Token-2022 accounts that hold exactly 1 token, derive `[\"position\", mint]` for each, fetch them in one call, and keep the ones whose `pool` is this pool.",
+    "That is how a wallet that receives a position NFT from someone else sees, and can manage, the position."
+   ]
+  }
+ ],
+ "exercises": [
+  {
+   "title": "Derive the pool address yourself",
+   "steps": [
+    "With `@solana/web3.js`, call `PublicKey.findProgramAddressSync([Buffer.from('pool'), config.toBuffer(), maxKey, minKey], new PublicKey('EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17'))` with config `5YMLhxGKk6fh6B5eQSLvnMy4YGbNKREPAFeP8eCte46j`, where maxKey and minKey are the larger and smaller of the WSOL and scUSDC mint bytes."
+   ],
+   "expect": "`44uZMymm1CNrefQ8k63rcvJsTtBabrEJxER3a3BEqLWn`, the pool the app trades against.",
+   "hint": "The config PDA uses the index as 8 little-endian bytes. The pool PDA puts the larger mint first.",
+   "approach": "Compare the mints with Buffer.compare."
+  },
+  {
+   "title": "Quote a swap and check it",
+   "steps": [
+    "Fetch the pool with Anchor, pass it to `new CpAmm(connection).getQuote2({...swapMode: 0, amountIn})`, then swap the same amount in the app."
+   ],
+   "expect": "The scUSDC you receive equals `outputAmount` exactly, as it did in every recorded script step.",
+   "hint": "Use `slippage: 0`, and compare base units, not UI amounts.",
+   "approach": "Read the received amount from the transaction's token balance changes."
+  },
+  {
+   "title": "Move a position by sending its NFT",
+   "steps": [
+    "Open a position in the app, send the position NFT to a second Devnet wallet, connect that wallet, and press Claim fees."
+   ],
+   "expect": "The second wallet sees the position and can claim and remove. The first wallet now shows **none yet**.",
+   "hint": "Ownership is checked through the NFT token account, not through a stored owner field.",
+   "approach": "Look at the `position_nft_account` constraint in ix_claim_position_fee.rs."
+  },
+  {
+   "title": "Read a rejection back to the code",
+   "steps": [
+    "Open the recorded InsufficientLiquidity transaction under Proof and find the line in ix_remove_liquidity.rs."
+   ],
+   "expect": "Line 119: the require! that ΔL is above 0 and no more than the position's unlocked liquidity.",
+   "hint": "The error log names the file and line.",
+   "approach": "Compare it with the client-side guard in the app."
+  }
+ ],
+ "not_covered": "Covered end to end here: deploy, operator, static config, a permissionless pool on that config, exact-in, exact-out and partial-fill swaps, positions, add, claim, remove, close, and four on-chain rejections. Not covered: dynamic configs, dynamic fees and rate limiters, fee schedulers, Token-2022 pools and token badges, rewards, position locks and vesting, splitting positions, delegates, the circuit breaker, and protocol-fee claims through Meteora's separate protocol-fee program.",
+ "path_order": 19,
+ "path_stage": 3,
+ "difficulty": "Advanced",
+ "time": "90 min",
+ "objectives": [
+  "Derive the operator, config, pool, vault, position and NFT-account PDAs of a DAMM v2 pool and say what each holds.",
+  "Quote a swap with the SDK and confirm it against a real transaction in exact-in and exact-out modes.",
+  "Explain how a position NFT and fee-per-liquidity checkpoints replace an LP token, and what closing a position requires.",
+  "Read four rejected transactions back to the program code that refused them.",
+  "Drive swaps, positions, fee claims and withdrawals from a browser with Anchor and Wallet Standard, with the new NFT mint co-signing."
+ ],
+ "prereqs": [
+  "Phantom on Devnet with about 0.3 practice SOL.",
+  "Comfort with SPL tokens, Token-2022, associated token accounts and PDAs (Stage 1–2 of the [learning path](/lessons/path/)).",
+  "Recommended: the [Raydium CPMM](/explore/raydium-cpmm/) lesson, which uses the same pair, for comparison."
+ ],
+ "concepts": [
+  "pda",
+  "seeds",
+  "ata",
+  "token-2022",
+  "nft",
+  "amm",
+  "liquidity",
+  "sqrt-price",
+  "q64",
+  "fees",
+  "slippage",
+  "operator",
+  "anchor-idl",
+  "wallet-standard"
+ ],
+ "build": {
+  "dir": "programs/cp-amm",
+  "anchor": "1.2.1",
+  "test": "cargo test -p cp-amm --features solcollege-devnet --lib (61 tests)",
+  "note": "anchor-lang 1.2.1 with a pinocchio fast path for swaps. Built with cargo-build-sbf (Agave 4.1, platform-tools v1.54) for SBPF v3, because Devnet rejects new v0–v2 programs. Deployed with Solana CLI 4.1.2, because 2.2.1 cannot verify a v3 ELF. The IDL comes from scripts/idl-build.sh, the same print test `anchor idl build` runs.",
+  "ran": "Program build, IDL build, 61 Rust unit tests, devnet deploy, scripts/bootstrap.mjs (bootstrap, student, negative), SDK quote parity in all three swap modes, and the browser click-through at 320 px."
+ },
+ "functional": "full",
+ "content_version": "2026-12-06.1",
+ "content_review": "2026-12-06",
+ "content_owner": "Sol.College curriculum",
+ "student_outcome": "Swap on, and hold a liquidity position in, a real Meteora DAMM v2 pool on Devnet from a browser wallet. Then explain where the position's fees come from and what the program checks before it pays them out or closes the position.",
+ "delivery": "Browser practice + IDL/Anchor code reading + evidence inspection + optional local build and redeploy",
+ "track": "application-lab",
+ "assessment": {
+  "purpose": "Determine whether the student understands sqrt-price pricing, NFT positions, fee-per-liquidity accounting, and the slippage and ownership checks.",
+  "criteria": [
+   {
+    "id": "c1",
+    "title": "Quotes a swap",
+    "question": "For a 0.05 SOL exact-in swap, what scUSDC will the program pay, and in which token is the fee charged?",
+    "not_yet": "Uses price × amount and assumes the fee comes out of the input.",
+    "support": "Correct with getQuote2.",
+    "independent": "Explains the sqrt-price step and the output-side fee in both-token mode, in base units.",
+    "misconception": "The fee is always taken from what you pay."
+   },
+   {
+    "id": "c2",
+    "title": "Explains positions",
+    "question": "Why can two LPs who deposited the same amount at different times claim different fees?",
+    "not_yet": "Says the pool splits fees by deposit size.",
+    "support": "Mentions checkpoints.",
+    "independent": "Explains fee_per_liquidity minus the position checkpoint, times its liquidity.",
+    "misconception": "Fees compound into the position automatically."
+   },
+   {
+    "id": "c3",
+    "title": "Reads a rejection",
+    "question": "Which check refused the claim on the pool creator's position, and why?",
+    "not_yet": "Blames the wallet.",
+    "support": "Finds InvalidAuthority.",
+    "independent": "Points to the NFT-account authority constraint.",
+    "misconception": "Any signer can claim any position's fees."
+   },
+   {
+    "id": "c4",
+    "title": "Closes cleanly",
+    "question": "What must be true before close_position succeeds?",
+    "not_yet": "Only that liquidity is zero.",
+    "support": "Adds pending fees.",
+    "independent": "Zero liquidity, zero pending fees and zero pending rewards. Then the NFT is burned and the rent of three accounts is returned.",
+    "misconception": "Closing a position also claims its fees."
+   }
+  ]
+ },
+ "learning_loop": {
+  "objective": "Explain where a position's fees come from, then prove it by opening, claiming and closing one in your own wallet.",
+  "predict_question": "You open a position with 0.02 SOL. Someone swaps 0.2 SOL for scUSDC. Before you claim, where is your share of that swap's fee?",
+  "predict_options": [
+   {
+    "id": "vaults_k",
+    "label": "Added to the pool's reserves, so k grows and your position is worth more"
+   },
+   {
+    "id": "pending",
+    "label": "In the scUSDC vault, recorded as fee per unit of liquidity. You get it only when you claim, and it doesn't count as pool reserves"
+   },
+   {
+    "id": "wallet",
+    "label": "Already sent to your wallet"
+   }
+  ],
+  "predict_answer": "pending",
+  "predict_why": "In both-token mode the fee on a SOL → scUSDC swap is taken in scUSDC, the output token. 20% is booked to the protocol and the rest raises fee_b_per_liquidity. It stays in the vault but out of token_b_amount, so reserves and price don't change. Your position earns (fee_per_liquidity − checkpoint) × your liquidity, which claim_position_fee pays out.",
+  "act": "In practical mode, connect a Devnet wallet, swap a little, add 0.02 SOL of liquidity, swap again, read Unclaimed fees, claim, then remove 50% and 100%. In observation mode, open the recorded student-1 and hosted-app signatures under Proof.",
+  "inspect": [
+   {
+    "id": "wallet",
+    "label": "Your wallet (short)",
+    "placeholder": "e.g. 9yTL…"
+   },
+   {
+    "id": "nft",
+    "label": "Position NFT (short)",
+    "placeholder": "e.g. 2xjY…"
+   },
+   {
+    "id": "share",
+    "label": "Pool share",
+    "placeholder": "e.g. 0.049%"
+   },
+   {
+    "id": "fees",
+    "label": "Fees claimed",
+    "placeholder": "e.g. 0.00000025 SOL + 0.000043 scUSDC"
+   },
+   {
+    "id": "close",
+    "label": "Close signature (short)",
+    "placeholder": "e.g. 3QL2…"
+   }
+  ],
+  "explain_question": "Why does DAMM v2 need a fee checkpoint in every position, when Raydium CPMM needs none?",
+  "transfer": "The operator creates config 1 with a price range from 100 to 200 scUSDC per SOL. A new SOL/scUSDC pool on it gets the same 40 SOL. Compared with this pool, how do its liquidity and its price impact differ, and what happens when the price leaves the range?"
+ },
+ "reference_release": {
+  "fork": "https://github.com/Blockchains/damm-v2",
+  "commit": "03b558527a650ad33a185e8d36c26dddcb7da00a",
+  "program": "EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17",
+  "so_sha256": "f52fb2d2952693e45d2f67117148cc2845be00a29229e0002344c03f4dd476dc",
+  "toolchain": {
+   "agave": "4.1 (cargo-build-sbf), Solana CLI 4.1.2 for deploy",
+   "platform_tools": "v1.54",
+   "sbpf": "v3",
+   "host_rust": "1.89.0",
+   "anchor_lang": "1.2.1",
+   "node": "22+",
+   "sdk": "@coral-xyz/anchor 0.32.1 + @solana/web3.js 1.98.4 + @solana/spl-token 0.4.13 + @meteora-ag/cp-amm-sdk 1.5.1 (app and scripts)"
+  },
+  "practice_identities": [
+   [
+    "admin / deployer / operator",
+    "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+   ],
+   [
+    "pool-creator (script)",
+    "2SCvszt8kF2vNssjZU5MPVpsz4cedfYtJkD8ouPTuvTB"
+   ],
+   [
+    "student-1 (script)",
+    "see tests/devnet/logs (public key only)"
+   ],
+   [
+    "UI tester",
+    "9yTLjrmHwiqPUdropW3n5nhcKmcHzv5emTyQ2Us2BEKf"
+   ]
+  ],
+  "reset": "Delete solcollege-devnet/scripts/state.json, choose a new CONFIG_INDEX in bootstrap.mjs and run `node bootstrap.mjs bootstrap` to get a fresh config and pool. Copy the new addresses into app/src/deployment.json and rebuild. The program does not need redeploying.",
+  "backlog": [
+   "A pool on a narrow price range next to this full-range one",
+   "A dynamic-fee config",
+   "Rewards: initialize_reward + fund_reward + claim_reward from the app",
+   "Lock or vest a position and watch refresh_vesting",
+   "Run the upstream LiteSVM suite against the fork in CI"
+  ]
+ }
+}

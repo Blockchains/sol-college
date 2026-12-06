@@ -6712,5 +6712,155 @@
     "limits": "Token-2022 pools, creator fees (initialize_v2 / creator fee share), permissioned pools (initialize_with_permission), swap_base_output from the browser, fund-fee collection and pool status flags exist in the program but are not exercised in the app. The upstream TypeScript (anchor test) suite was not run; the program's 21 Rust unit tests pass at this commit.",
     "functional": "full",
     "functional_evidence": "Program deployed and byte-identical to the build at the pinned commit; config and a 40 SOL SOL/scUSDC pool created; swap_base_input, swap_base_output, deposit, withdraw and collect_protocol_fee landed on devnet from a script, and swaps, add and remove liquidity from the hosted app; three on-chain rejections recorded."
+  },
+  {
+    "slug": "meteora-damm-v2",
+    "name": "Meteora DAMM v2: dynamic AMM with NFT liquidity positions on Devnet",
+    "lesson": "/explore/meteora-damm-v2/",
+    "app": "/dapps/meteora-damm-v2/",
+    "fork": "https://github.com/Blockchains/damm-v2",
+    "commit": "03b558527a650ad33a185e8d36c26dddcb7da00a",
+    "program": "EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17",
+    "programs": [
+      [
+        "cp_amm",
+        "EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17"
+      ]
+    ],
+    "app_kind": "Static Vite + TypeScript app in the fork (solcollege-devnet/app). Every instruction is built from the program's own IDL (Anchor 1.2.1 IDL print, scripts/idl-build.sh) with @coral-xyz/anchor 0.32.1 and @solana/web3.js 1.98.4. Quotes come from @meteora-ag/cp-amm-sdk 1.5.1 maths, and wallets connect through Wallet Standard. In the app you can swap either way with a 1% slippage floor, open a position NFT and add to it, claim fees, and remove any percent of your liquidity. Removing 100% also closes the position and burns its NFT. Program logic is upstream, with one off-by-default Cargo feature (solcollege-devnet) that swaps in this deployment's program id and makes the lab deployer the admin.",
+    "learn": "A DAMM v2 pool is a PDA [\"pool\", config, max(mintA, mintB), min(mintA, mintB)] that holds two vaults through one pool-authority PDA. Liquidity is not a fungible LP token. Each deposit lives in a position account that is keyed by a Token-2022 NFT, and whoever holds the NFT controls the position. Price is a Q64.64 sqrt price. Over the full range, the curve behaves like x\u00b7y=k. A swap pays a 0.25% fee, and in this pool's both-token mode the fee comes out of the output token. 20% of the fee goes to the protocol and 80% accrues per unit of liquidity, which each position claims on its own with claim_position_fee.",
+    "source": [
+      [
+        "programs/cp-amm/src/instructions/initialize_pool/ix_initialize_pool.rs L184-L384 (initialize_pool: pool PDA, vaults, first position)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/instructions/initialize_pool/ix_initialize_pool.rs#L184-L384"
+      ],
+      [
+        "programs/cp-amm/src/instructions/ix_create_position.rs L78-L169 (create_position: Token-2022 NFT mint + position PDA)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/instructions/ix_create_position.rs#L78-L169"
+      ],
+      [
+        "programs/cp-amm/src/liquidity_handler/concentrated_liquidity.rs L270-L346 (token amounts for a liquidity delta, with rounding)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/liquidity_handler/concentrated_liquidity.rs#L270-L346"
+      ],
+      [
+        "programs/cp-amm/src/instructions/swap/swap_exact_in.rs L1-L56 (exact-in swap and its slippage check)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/instructions/swap/swap_exact_in.rs#L1-L56"
+      ],
+      [
+        "programs/cp-amm/src/instructions/ix_claim_position_fee.rs L72-L138 (claim_position_fee: pending fees to the NFT holder)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/instructions/ix_claim_position_fee.rs#L72-L138"
+      ],
+      [
+        "programs/cp-amm/src/instructions/ix_remove_liquidity.rs L78-L206 (remove_liquidity: thresholds and burn of liquidity)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/instructions/ix_remove_liquidity.rs#L78-L206"
+      ],
+      [
+        "programs/cp-amm/src/instructions/admin/auth.rs L1-L27 (admin key, incl. the solcollege-devnet feature)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/instructions/admin/auth.rs#L1-L27"
+      ],
+      [
+        "programs/cp-amm/src/lib.rs L40-L48 (solcollege-devnet feature: program id)",
+        "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/programs/cp-amm/src/lib.rs#L40-L48"
+      ]
+    ],
+    "flow": "tests/devnet/meteora-damm-v2.mjs",
+    "log": "tests/devnet/logs/meteora-damm-v2-2026-12-06.jsonl",
+    "browser_flow": "tests/devnet/wallet_click.py (app: meteora)",
+    "browser_log": null,
+    "browser_log_local": "tests/devnet/logs/ui-clicks-meteora-damm-v2-2026-12-06-local.jsonl",
+    "verified": "2026-12-06",
+    "steps": [
+      [
+        "Deploy cp_amm.so (1,296,056 bytes, SBPF v3, sha256 f52fb2d2\u2026) as an upgradeable program",
+        "4wbJwd4DeTvvJijHZrcExmMyfLMD7prTWL5xj1NsapBuYyG6ktZCaLXtUTH1dDbBvgxvjgwb1AFiMekCztYx3vAk"
+      ],
+      [
+        "create_operator_account by the admin: the lab deployer becomes operator 215NpdjJ\u2026 with the CreateConfigKey permission",
+        "4csyTEfeVm5aAw7R6Hdzex2GEwXCuKWo1HBorNKBF9nci42B9csDArrPGDrN8TEHW1m8QiXRvdCCxmxZo2WBAu2M"
+      ],
+      [
+        "create_config index 0 by the operator: flat 0.25% base fee, full price range, fees in both tokens, timestamp activation, open to any creator (config 5YMLhxGK\u2026)",
+        "5WngtEtWWqyLPZwkn9ZvGj6JcRRnTB6EPRhwWUsZxw1QmvYv9pRS27cZxsWtNRpB7ZbAoL85PeRtB36DkabqQtQC"
+      ],
+      [
+        "Fund the pool-creator identity 2SCvszt8\u2026: 40.5 SOL + 6,000 scUSDC",
+        "5NjWTM7ir2VsR6tfX3fsSKgVcaYnVRUjgorx2dquBeKy9JnTGtxmrjLmHTAUWVuoujM9RThzEMh1b5YqQ6SUbybU"
+      ],
+      [
+        "pool-creator wraps 40 SOL to WSOL",
+        "5F35E7YQENFF33KKjfpPJWi8fS8FGd568u6hr7JG8S5k2m6VEqxaebdTZADoMZM8fU5YW9Ek9CA5M3mxvnbgq1Eg"
+      ],
+      [
+        "initialize_pool: SOL/scUSDC pool 44uZMymm\u2026 at 150 scUSDC per SOL with 40 SOL + 6,000 scUSDC; the creator receives position NFT JDhzZmyX\u2026",
+        "5XEkFwbokk5X8fJJEpm7gLUGcTrVSUEVmvsXkAQiWD6naAbt5W4ncjRdnAsttUBfw8rc8s3eWptfpTwsxGeBnLLB"
+      ],
+      [
+        "student-1 swap2 exact-in 0.5 SOL \u2192 73.888888 scUSDC (received = SDK quote exactly)",
+        "4ASb2LaEN36h88ZY2CDJZ8P8PmwtFF2TTGQAryuEXNSmDtFiyQabm6GapZe3FsSAk77uHoVPRdDhwVZyoW6rLjtq"
+      ],
+      [
+        "student-1 create_position: mints a Token-2022 position NFT",
+        "3NS2hMKKmZTtU2dDgNQgv9sfnzksphZKtH38qAmsB2p5eKHbwz8XFWUxd5cJLqmhh4vLfsT3YVt3Dm6K4Q21uhLZ"
+      ],
+      [
+        "student-1 add_liquidity: 0.2 SOL + 29.263832 scUSDC into that position",
+        "3ZgAgxf1FkHhDQDYpMi6maZmfuycS494fmGWpdM2Rm1qUiUktTvpy1LeM7iixHixatXWEsS9RPU7SnfFyR1eNur2"
+      ],
+      [
+        "student-1 swap2 exact-in 10 scUSDC \u2192 0.068058606 SOL (received = quote)",
+        "3w28iAVjBVtnDHA65Q3ZH5a2FcSneNDWQDBAmRVCLmpNpD5rVd1nDX1gUNC8bodBzoi6zBPHF1UmhGdSTUzVDqw5"
+      ],
+      [
+        "student-1 swap2 exact-out: exactly 1 scUSDC out",
+        "CQjY3sxLSuZKctGQQ3TPgEg8WEJjPRZkjxQBBMFoVSqtjZY6nP3YNpgx5s8mnXVpVUuJt55VdN91tdztbZ6fNbc"
+      ],
+      [
+        "student-1 claim_position_fee: 670 lamports + 0.000009 scUSDC, its share of the swaps since it deposited",
+        "2Zp7TbVTyrYNUc6XPv9bycwg6CsB1MZZKy2VF8wnY7TFzxZFdDUfeEL8CxtjuyzYUkFcX3UFHPfZCocou3ngCHqg"
+      ],
+      [
+        "student-1 remove_liquidity: half the position",
+        "8a1pQJL2oSaNyg57sDQndjB3oE9rGpPpmiBj4rvbHVwKFU849ahDKiJXe4k3A5GQgyd3LzeUx21Wthez4xXS4F3"
+      ],
+      [
+        "Same app served locally, injected test wallet 9yTLjrmH\u2026: swap 0.05 SOL \u2192 scUSDC",
+        "5WQhErYP7Wo8amifQVPcriin5utGu5rVHb6KTWj88xvorG9BFBiWx9atQ3NNvB7BGto9bm4zDFRQp2phJhTcNjDh"
+      ],
+      [
+        "Same app served locally: swap 2 scUSDC \u2192 SOL",
+        "4RrfBy4Gx7ABSCcrMbCyHyGusndQdVkk6sK7b8GQdzEkAjQ6x2kRgNuSYA9RwCZJmcPsWcFPebBcMh2Z3ipwFAoe"
+      ],
+      [
+        "Same app served locally: open a position NFT and add 0.02 SOL of liquidity in one transaction",
+        "5x8bXRFSC4mdpaL2hjU96hWggdDQYRkjUxRFWx9MR9qg7tSrm2pRwgN92HpDzSH6PiQNRNeTqEGYq2UQacbKFzPr"
+      ],
+      [
+        "Same app served locally: add 0.01 SOL more to the same position",
+        "8s5aC2XSH8ZLgdP8YMVDuPdPEH5m1wS152BycymvC21ZuYLryGrpyQSrJVSj8uNbNr41eiFM1Hje2LjWHRwaFPC"
+      ],
+      [
+        "Same app served locally: claim the position fees",
+        "5NeuSpYEqwi1W7M3uSR6HMgfdBWmihRbVNgcbp9z1nVriUfc3SnBg9ZSLehxPkdXoAYGqePyrHFQh9zGv8ptxUNQ"
+      ],
+      [
+        "Same app served locally: remove 50% of the liquidity",
+        "643N7occkXdhdrrKwbpdDUomwt6H7xejFnAQ1Gr4jFcnKgCvrd4USfiEzHgKZuQotNGCpicHZjjNang5KgmxUiV1"
+      ],
+      [
+        "Same app served locally: remove 100%, claim, close the position and burn its NFT",
+        "3QL2u9LsDYAdDJXv6u9EdKrHauvJ795FNFUtZzsEWFZwixDitv74S3fBzAUWahSG1UL3GLjjUnXZMmAwEjKdBxFG"
+      ]
+    ],
+    "negative": [
+      "swap2 exact-in with minimum out 50% above the honest quote is rejected on-chain: ExceededSlippage 6002, swap_exact_in.rs:45 (5hzuj4rQ4K2NnLpSGQKPoe67bTi8etgebWNZqx93oY55F6g1bN2eKxnBPzKX3L8ot5fqHQmEDpbepjGaS5kQ7cds)",
+      "create_config signed by student-1, who is not an operator, is rejected on-chain: InvalidPermission 6054, access_control.rs:36 (2yqSm7ExBDobZkuGdqbqEzn6gcTeBhSPM4fCKFaHzHMKzxCqhxg9EE2DbCG93Psb3qdNM5xeGN5UsFYBd2hfzeUj)",
+      "remove_liquidity for more liquidity than the position holds is rejected on-chain: InsufficientLiquidity 6023, ix_remove_liquidity.rs:119 (eh3pAcGF8rPML9kgaVrrw2mcuLc4gWexAhAXuv8GwcNbdBkqYmmBihj2a5Ni4F65J2qP4pGpdEwCetvstNmcrvG)",
+      "claim_position_fee by student-1 on the pool creator's position is rejected on-chain: InvalidAuthority 6053, because student-1 does not hold that position NFT (3KDoiqL1e62xDgow4WsGJ8gv5BxxqAdBrQqm6sxdoaK3rns8hn2BtbKRtVR2SRVn4WUX4Crxx92WntoVerdnnHWb)",
+      "The hosted app refuses a 0 swap amount and a remove with no position before asking the wallet to sign (client-side guards, recorded in the UI log)"
+    ],
+    "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py meteora) against the same build served locally. The run read the pool price and reserves, connected, and swapped 0.05 SOL \u2192 scUSDC and 2 scUSDC \u2192 SOL. It opened a position with 0.02 SOL, added 0.01 SOL to it, swapped 0.2 SOL and 25 scUSDC so the position earned a fee share, claimed the fees, removed 50%, then removed 100% and closed the position. Every action showed 'confirmed' with its signature. A 0 amount and a remove with no position were refused before signing. There was no horizontal scroll at 320 px.",
+    "limits": "The program also has these, which the app does not use: dynamic fees, fee schedulers and rate limiters, Token-2022 pools, rewards, position locks and vesting, splitting positions, delegates, the circuit breaker, and protocol-fee claims, which go through Meteora's separate protocol-fee program. The upstream TypeScript (LiteSVM) suite was not run. The program's 61 Rust unit tests pass at this commit.",
+    "functional": "full",
+    "functional_evidence": "The program is deployed and matches the build at the pinned commit. The operator, a static config and a 40 SOL SOL/scUSDC pool were created. A script landed swap2 (exact-in both ways and exact-out), create_position, add_liquidity, claim_position_fee and remove_liquidity on Devnet, and every quote matched the amount received. From the browser app, swaps, open position, add liquidity, claim fees, remove part, and remove all with close also landed. Four rejections are recorded on chain."
   }
 ]

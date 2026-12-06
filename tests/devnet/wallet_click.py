@@ -213,6 +213,39 @@ def run(pg):
         log(step='lp_after_remove_100', lp=pg.get_by_test_id('lp-bal').inner_text())
         pg.get_by_label('Percent of LP to withdraw').fill('10'); act('reject_remove_with_no_lp_via_ui (client-side guard)', 'Remove liquidity')
         log(step='pool_after', price=pg.get_by_test_id('price').inner_text(), scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
+    elif app == 'meteora':
+        # Meteora DAMM v2 (Sol.College devnet deployment): swap both ways, open a position, add to it, claim fees, remove part then all (closes the position), client-side guards
+        pg.goto(base, wait_until='domcontentloaded'); pump(pg, 6000)
+        log(step='pool_loaded', price=pg.get_by_test_id('price').inner_text(), sol=pg.get_by_test_id('reserve-sol').inner_text(), usdc=pg.get_by_test_id('reserve-usdc').inner_text(),
+            fee=pg.get_by_test_id('fee').inner_text(), scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
+        pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800)
+        pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 4000)
+        log(step='connected', connected=pg.get_by_test_id('wallet').inner_text().replace('\n', '').strip() == ADDR, sol=pg.get_by_test_id('bal-sol').inner_text(), usdc=pg.get_by_test_id('bal-usdc').inner_text())
+        def act(label, button):
+            stx = lambda: pg.get_by_test_id('status').inner_text()
+            n = len(SENT); prev = stx(); pg.get_by_role('button', name=button).click(); st = ''
+            for _ in range(60):
+                pump(pg, 1000); st = stx()
+                if st == prev: continue
+                if ' confirmed' in st or 'failed' in st or 'Enter ' in st or 'Not enough' in st or 'no position' in st or 'no liquidity' in st: break
+            sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html())
+            log(step=label, status=st[:300], sig=sigs[0] if sigs and 'confirmed' in st else None, sent=sigs_new(n)); pump(pg, 2500)
+        pos = lambda: dict(nft=pg.get_by_test_id('pos-nft').inner_text(), liquidity=pg.get_by_test_id('pos-liq').inner_text(), share=pg.get_by_test_id('pos-share').inner_text(),
+                           worth=pg.get_by_test_id('pos-worth').inner_text(), fees=pg.get_by_test_id('pos-fees').inner_text())
+        swap = re.compile(r'^Swap \(1%')
+        pg.get_by_label('Swap amount').fill('0.05'); log(step='quote_shown', quote=pg.get_by_test_id('quote').inner_text()); act('swap_0.05_SOL_to_scUSDC_via_ui', swap)
+        pg.get_by_role('button', name='scUSDC → SOL').click(); pg.get_by_label('Swap amount').fill('2'); act('swap_2_scUSDC_to_SOL_via_ui', swap)
+        pg.get_by_label('Swap amount').fill('0'); act('reject_zero_amount_via_ui (client-side guard)', swap)
+        pg.get_by_label('Liquidity SOL amount').fill('0.02'); act('open_position_add_liquidity_0.02_SOL_via_ui', 'Add liquidity'); log(step='position_after_open', **pos())
+        pg.get_by_label('Liquidity SOL amount').fill('0.01'); act('add_liquidity_0.01_SOL_to_same_position_via_ui', 'Add liquidity'); log(step='position_after_add', **pos())
+        pg.get_by_role('button', name='SOL → scUSDC').click(); pg.get_by_label('Swap amount').fill('0.2'); act('swap_0.2_SOL_to_scUSDC_via_ui (earns the position a fee share)', swap)
+        pg.get_by_role('button', name='scUSDC → SOL').click(); pg.get_by_label('Swap amount').fill('25'); act('swap_25_scUSDC_to_SOL_via_ui (fee share in scUSDC)', swap)
+        log(step='position_before_claim', **pos())
+        act('claim_fees_via_ui', 'Claim fees'); log(step='position_after_claim', **pos())
+        pg.get_by_label('Percent of liquidity to remove').fill('50'); act('remove_50pct_liquidity_via_ui', 'Remove liquidity'); log(step='position_after_remove_50', **pos())
+        pg.get_by_label('Percent of liquidity to remove').fill('100'); act('remove_100pct_and_close_position_via_ui', 'Remove liquidity'); log(step='position_after_remove_100', **pos())
+        pg.get_by_label('Percent of liquidity to remove').fill('10'); act('reject_remove_with_no_position_via_ui (client-side guard)', 'Remove liquidity')
+        log(step='pool_after', price=pg.get_by_test_id('price').inner_text(), scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
     elif app == 'gree':
         pg.goto(base + '#/gree', wait_until='domcontentloaded'); pump(pg, 4000); connect(pg)
         pump(pg, 3000); n = len(SENT); log(step='connected', text=body(pg)[:200])

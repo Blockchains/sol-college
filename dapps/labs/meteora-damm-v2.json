@@ -1,0 +1,117 @@
+{
+  "lab_id": "meteora-damm-v2",
+  "lab_version": "03b558527a650ad33a185e8d36c26dddcb7da00a",
+  "upstream": {
+    "repository": "https://github.com/MeteoraAg/damm-v2",
+    "commit": "bc7c433f8dc05196dd32344d6076437651baf1ed"
+  },
+  "practice_fork": {
+    "repository": "https://github.com/Blockchains/damm-v2",
+    "commit": "03b558527a650ad33a185e8d36c26dddcb7da00a",
+    "patch_set": "solcollege-devnet Cargo feature (programs/cp-amm/src/lib.rs program id + instructions/admin/auth.rs admin)"
+  },
+  "deployment": {
+    "network": "devnet",
+    "program_id": "EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17",
+    "idl_hash": null,
+    "frontend_build_id": "dapps/static/meteora-damm-v2"
+  },
+  "verification": {
+    "latest_run_id": "tests/devnet/logs/meteora-damm-v2-2026-12-06.jsonl",
+    "test_status": "passed_recorded_test",
+    "verified_date": "2026-12-06",
+    "method": "tests/devnet/meteora-damm-v2.mjs",
+    "evidence": {
+      "steps": [
+        [
+          "Deploy cp_amm.so (1,296,056 bytes, SBPF v3, sha256 f52fb2d2\u2026) as an upgradeable program",
+          "4wbJwd4DeTvvJijHZrcExmMyfLMD7prTWL5xj1NsapBuYyG6ktZCaLXtUTH1dDbBvgxvjgwb1AFiMekCztYx3vAk"
+        ],
+        [
+          "create_operator_account by the admin: the lab deployer becomes operator 215NpdjJ\u2026 with the CreateConfigKey permission",
+          "4csyTEfeVm5aAw7R6Hdzex2GEwXCuKWo1HBorNKBF9nci42B9csDArrPGDrN8TEHW1m8QiXRvdCCxmxZo2WBAu2M"
+        ],
+        [
+          "create_config index 0 by the operator: flat 0.25% base fee, full price range, fees in both tokens, timestamp activation, open to any creator (config 5YMLhxGK\u2026)",
+          "5WngtEtWWqyLPZwkn9ZvGj6JcRRnTB6EPRhwWUsZxw1QmvYv9pRS27cZxsWtNRpB7ZbAoL85PeRtB36DkabqQtQC"
+        ],
+        [
+          "Fund the pool-creator identity 2SCvszt8\u2026: 40.5 SOL + 6,000 scUSDC",
+          "5NjWTM7ir2VsR6tfX3fsSKgVcaYnVRUjgorx2dquBeKy9JnTGtxmrjLmHTAUWVuoujM9RThzEMh1b5YqQ6SUbybU"
+        ],
+        [
+          "pool-creator wraps 40 SOL to WSOL",
+          "5F35E7YQENFF33KKjfpPJWi8fS8FGd568u6hr7JG8S5k2m6VEqxaebdTZADoMZM8fU5YW9Ek9CA5M3mxvnbgq1Eg"
+        ],
+        [
+          "initialize_pool: SOL/scUSDC pool 44uZMymm\u2026 at 150 scUSDC per SOL with 40 SOL + 6,000 scUSDC; the creator receives position NFT JDhzZmyX\u2026",
+          "5XEkFwbokk5X8fJJEpm7gLUGcTrVSUEVmvsXkAQiWD6naAbt5W4ncjRdnAsttUBfw8rc8s3eWptfpTwsxGeBnLLB"
+        ],
+        [
+          "student-1 swap2 exact-in 0.5 SOL \u2192 73.888888 scUSDC (received = SDK quote exactly)",
+          "4ASb2LaEN36h88ZY2CDJZ8P8PmwtFF2TTGQAryuEXNSmDtFiyQabm6GapZe3FsSAk77uHoVPRdDhwVZyoW6rLjtq"
+        ],
+        [
+          "student-1 create_position: mints a Token-2022 position NFT",
+          "3NS2hMKKmZTtU2dDgNQgv9sfnzksphZKtH38qAmsB2p5eKHbwz8XFWUxd5cJLqmhh4vLfsT3YVt3Dm6K4Q21uhLZ"
+        ],
+        [
+          "student-1 add_liquidity: 0.2 SOL + 29.263832 scUSDC into that position",
+          "3ZgAgxf1FkHhDQDYpMi6maZmfuycS494fmGWpdM2Rm1qUiUktTvpy1LeM7iixHixatXWEsS9RPU7SnfFyR1eNur2"
+        ],
+        [
+          "student-1 swap2 exact-in 10 scUSDC \u2192 0.068058606 SOL (received = quote)",
+          "3w28iAVjBVtnDHA65Q3ZH5a2FcSneNDWQDBAmRVCLmpNpD5rVd1nDX1gUNC8bodBzoi6zBPHF1UmhGdSTUzVDqw5"
+        ],
+        [
+          "student-1 swap2 exact-out: exactly 1 scUSDC out",
+          "CQjY3sxLSuZKctGQQ3TPgEg8WEJjPRZkjxQBBMFoVSqtjZY6nP3YNpgx5s8mnXVpVUuJt55VdN91tdztbZ6fNbc"
+        ],
+        [
+          "student-1 claim_position_fee: 670 lamports + 0.000009 scUSDC, its share of the swaps since it deposited",
+          "2Zp7TbVTyrYNUc6XPv9bycwg6CsB1MZZKy2VF8wnY7TFzxZFdDUfeEL8CxtjuyzYUkFcX3UFHPfZCocou3ngCHqg"
+        ],
+        [
+          "student-1 remove_liquidity: half the position",
+          "8a1pQJL2oSaNyg57sDQndjB3oE9rGpPpmiBj4rvbHVwKFU849ahDKiJXe4k3A5GQgyd3LzeUx21Wthez4xXS4F3"
+        ],
+        [
+          "Same app served locally, injected test wallet 9yTLjrmH\u2026: swap 0.05 SOL \u2192 scUSDC",
+          "5WQhErYP7Wo8amifQVPcriin5utGu5rVHb6KTWj88xvorG9BFBiWx9atQ3NNvB7BGto9bm4zDFRQp2phJhTcNjDh"
+        ],
+        [
+          "Same app served locally: swap 2 scUSDC \u2192 SOL",
+          "4RrfBy4Gx7ABSCcrMbCyHyGusndQdVkk6sK7b8GQdzEkAjQ6x2kRgNuSYA9RwCZJmcPsWcFPebBcMh2Z3ipwFAoe"
+        ],
+        [
+          "Same app served locally: open a position NFT and add 0.02 SOL of liquidity in one transaction",
+          "5x8bXRFSC4mdpaL2hjU96hWggdDQYRkjUxRFWx9MR9qg7tSrm2pRwgN92HpDzSH6PiQNRNeTqEGYq2UQacbKFzPr"
+        ],
+        [
+          "Same app served locally: add 0.01 SOL more to the same position",
+          "8s5aC2XSH8ZLgdP8YMVDuPdPEH5m1wS152BycymvC21ZuYLryGrpyQSrJVSj8uNbNr41eiFM1Hje2LjWHRwaFPC"
+        ],
+        [
+          "Same app served locally: claim the position fees",
+          "5NeuSpYEqwi1W7M3uSR6HMgfdBWmihRbVNgcbp9z1nVriUfc3SnBg9ZSLehxPkdXoAYGqePyrHFQh9zGv8ptxUNQ"
+        ],
+        [
+          "Same app served locally: remove 50% of the liquidity",
+          "643N7occkXdhdrrKwbpdDUomwt6H7xejFnAQ1Gr4jFcnKgCvrd4USfiEzHgKZuQotNGCpicHZjjNang5KgmxUiV1"
+        ],
+        [
+          "Same app served locally: remove 100%, claim, close the position and burn its NFT",
+          "3QL2u9LsDYAdDJXv6u9EdKrHauvJ795FNFUtZzsEWFZwixDitv74S3fBzAUWahSG1UL3GLjjUnXZMmAwEjKdBxFG"
+        ]
+      ],
+      "functional_evidence": "The program is deployed and matches the build at the pinned commit. The operator, a static config and a 40 SOL SOL/scUSDC pool were created. A script landed swap2 (exact-in both ways and exact-out), create_position, add_liquidity, claim_position_fee and remove_liquidity on Devnet, and every quote matched the amount received. From the browser app, swaps, open position, add liquidity, claim fees, remove part, and remove all with close also landed. Four rejections are recorded on chain.",
+      "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py meteora) against the same build served locally. The run read the pool price and reserves, connected, and swapped 0.05 SOL \u2192 scUSDC and 2 scUSDC \u2192 SOL. It opened a position with 0.02 SOL, added 0.01 SOL to it, swapped 0.2 SOL and 25 scUSDC so the position earned a fee share, claimed the fees, removed 50%, then removed 100% and closed the position. Every action showed 'confirmed' with its signature. A 0 amount and a remove with no position were refused before signing. There was no horizontal scroll at 320 px.",
+      "log": "tests/devnet/logs/meteora-damm-v2-2026-12-06.jsonl"
+    }
+  },
+  "limitations": [
+    "The program also has these, which the app does not use: dynamic fees, fee schedulers and rate limiters, Token-2022 pools, rewards, position locks and vesting, splitting positions, delegates, the circuit breaker, and protocol-fee claims, which go through Meteora's separate protocol-fee program. The upstream TypeScript (LiteSVM) suite was not run. The program's 61 Rust unit tests pass at this commit."
+  ],
+  "standard_limitation": "Practice-environment evidence records specified behaviour under stated conditions. It is not a security audit, a guarantee of current availability or an endorsement of production use.",
+  "practice_boundary": "This exercise applies only to the environment identified on this page. It does not authorise testing the original project or any production deployment."
+}

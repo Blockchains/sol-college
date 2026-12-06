@@ -1,0 +1,126 @@
+{
+ "slug": "meteora-damm-v2",
+ "cluster": "devnet",
+ "program": "cp_amm",
+ "idl": "https://github.com/Blockchains/damm-v2/blob/03b558527a650ad33a185e8d36c26dddcb7da00a/solcollege-devnet/idl.json",
+ "devnet": "EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17",
+ "programs": {
+  "cp_amm": "EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17"
+ },
+ "steps": [
+  {
+   "cmd": "cargo-build-sbf --tools-version v1.54 --features solcollege-devnet --arch v3 (Agave 4.1, platform-tools v1.54)",
+   "exit": 0,
+   "tail": [
+    "cp_amm.so 1296056 bytes sha256 f52fb2d2952693e45d2f67117148cc2845be00a29229e0002344c03f4dd476dc"
+   ]
+  },
+  {
+   "cmd": "solana program deploy cp_amm.so --program-id <meteora-damm-v2 keypair> -u devnet (Solana CLI 4.1.2; 2.2.1 refuses SBPF v3 locally)",
+   "exit": 0,
+   "tail": [
+    "Program Id: EJreiEgahEzb5fjakb5bS1kz4TFGxk6mPezTWvc5od17",
+    "Signature: 4wbJwd4DeTvvJijHZrcExmMyfLMD7prTWL5xj1NsapBuYyG6ktZCaLXtUTH1dDbBvgxvjgwb1AFiMekCztYx3vAk"
+   ]
+  }
+ ],
+ "accounts": {
+  "operator": "215NpdjJrjWzjdyUw8k9hgoQQXjcrf5YS8RZjTwuUf8e",
+  "config_0": "5YMLhxGKk6fh6B5eQSLvnMy4YGbNKREPAFeP8eCte46j",
+  "pool_sol_scusdc": "44uZMymm1CNrefQ8k63rcvJsTtBabrEJxER3a3BEqLWn",
+  "token_a_vault_wsol": "CFBwfMu3Rq41K2jvYxoydwBcYyTRw4iaWBPfnCFozSFf",
+  "token_b_vault_scusdc": "5Wr32GHW9DgVAe4ezY5cM9XsULP35Yv9KnoikfjSdtAp",
+  "pool_authority": "BYmHWu7QYCnSBm2pb2MnP6GAeyTg3ew6NSCtuC1FYEj6",
+  "event_authority": "VKsbU5MWWQ5CPWAZwpquGcWEHN24AcifxcLfqQRmTJh",
+  "pool_creator": "2SCvszt8kF2vNssjZU5MPVpsz4cedfYtJkD8ouPTuvTB",
+  "creator_position": "D4FaY462Bd8kPHg97NEbeky6eqAtwidDFJvjLEUR5NyS",
+  "creator_position_nft": "JDhzZmyXHe27kwugZjze8F1zvVd2tVerfaqZDEUkJo7Z",
+  "scusdc_mint": "8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb",
+  "program_data": "4LL2ikhWwpsqAb4JvozqLhqkshp2EknMjVkRwgBYgkyZ",
+  "upgrade_authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+ },
+ "sigs": [
+  {
+   "label": "Deploy cp_amm.so (1,296,056 bytes, SBPF v3, sha256 f52fb2d2…) as an upgradeable program",
+   "sig": "4wbJwd4DeTvvJijHZrcExmMyfLMD7prTWL5xj1NsapBuYyG6ktZCaLXtUTH1dDbBvgxvjgwb1AFiMekCztYx3vAk"
+  },
+  {
+   "label": "create_operator_account by the admin: the lab deployer becomes operator 215NpdjJ… with the CreateConfigKey permission",
+   "sig": "4csyTEfeVm5aAw7R6Hdzex2GEwXCuKWo1HBorNKBF9nci42B9csDArrPGDrN8TEHW1m8QiXRvdCCxmxZo2WBAu2M"
+  },
+  {
+   "label": "create_config index 0 by the operator: flat 0.25% base fee, full price range, fees in both tokens, timestamp activation, open to any creator (config 5YMLhxGK…)",
+   "sig": "5WngtEtWWqyLPZwkn9ZvGj6JcRRnTB6EPRhwWUsZxw1QmvYv9pRS27cZxsWtNRpB7ZbAoL85PeRtB36DkabqQtQC"
+  },
+  {
+   "label": "Fund the pool-creator identity 2SCvszt8…: 40.5 SOL + 6,000 scUSDC",
+   "sig": "5NjWTM7ir2VsR6tfX3fsSKgVcaYnVRUjgorx2dquBeKy9JnTGtxmrjLmHTAUWVuoujM9RThzEMh1b5YqQ6SUbybU"
+  },
+  {
+   "label": "pool-creator wraps 40 SOL to WSOL",
+   "sig": "5F35E7YQENFF33KKjfpPJWi8fS8FGd568u6hr7JG8S5k2m6VEqxaebdTZADoMZM8fU5YW9Ek9CA5M3mxvnbgq1Eg"
+  },
+  {
+   "label": "initialize_pool: SOL/scUSDC pool 44uZMymm… at 150 scUSDC per SOL with 40 SOL + 6,000 scUSDC; the creator receives position NFT JDhzZmyX…",
+   "sig": "5XEkFwbokk5X8fJJEpm7gLUGcTrVSUEVmvsXkAQiWD6naAbt5W4ncjRdnAsttUBfw8rc8s3eWptfpTwsxGeBnLLB"
+  },
+  {
+   "label": "student-1 swap2 exact-in 0.5 SOL → 73.888888 scUSDC (received = SDK quote exactly)",
+   "sig": "4ASb2LaEN36h88ZY2CDJZ8P8PmwtFF2TTGQAryuEXNSmDtFiyQabm6GapZe3FsSAk77uHoVPRdDhwVZyoW6rLjtq"
+  },
+  {
+   "label": "student-1 create_position: mints a Token-2022 position NFT",
+   "sig": "3NS2hMKKmZTtU2dDgNQgv9sfnzksphZKtH38qAmsB2p5eKHbwz8XFWUxd5cJLqmhh4vLfsT3YVt3Dm6K4Q21uhLZ"
+  },
+  {
+   "label": "student-1 add_liquidity: 0.2 SOL + 29.263832 scUSDC into that position",
+   "sig": "3ZgAgxf1FkHhDQDYpMi6maZmfuycS494fmGWpdM2Rm1qUiUktTvpy1LeM7iixHixatXWEsS9RPU7SnfFyR1eNur2"
+  },
+  {
+   "label": "student-1 swap2 exact-in 10 scUSDC → 0.068058606 SOL (received = quote)",
+   "sig": "3w28iAVjBVtnDHA65Q3ZH5a2FcSneNDWQDBAmRVCLmpNpD5rVd1nDX1gUNC8bodBzoi6zBPHF1UmhGdSTUzVDqw5"
+  },
+  {
+   "label": "student-1 swap2 exact-out: exactly 1 scUSDC out",
+   "sig": "CQjY3sxLSuZKctGQQ3TPgEg8WEJjPRZkjxQBBMFoVSqtjZY6nP3YNpgx5s8mnXVpVUuJt55VdN91tdztbZ6fNbc"
+  },
+  {
+   "label": "student-1 claim_position_fee: 670 lamports + 0.000009 scUSDC, its share of the swaps since it deposited",
+   "sig": "2Zp7TbVTyrYNUc6XPv9bycwg6CsB1MZZKy2VF8wnY7TFzxZFdDUfeEL8CxtjuyzYUkFcX3UFHPfZCocou3ngCHqg"
+  },
+  {
+   "label": "student-1 remove_liquidity: half the position",
+   "sig": "8a1pQJL2oSaNyg57sDQndjB3oE9rGpPpmiBj4rvbHVwKFU849ahDKiJXe4k3A5GQgyd3LzeUx21Wthez4xXS4F3"
+  },
+  {
+   "label": "Same app served locally, injected test wallet 9yTLjrmH…: swap 0.05 SOL → scUSDC",
+   "sig": "5WQhErYP7Wo8amifQVPcriin5utGu5rVHb6KTWj88xvorG9BFBiWx9atQ3NNvB7BGto9bm4zDFRQp2phJhTcNjDh"
+  },
+  {
+   "label": "Same app served locally: swap 2 scUSDC → SOL",
+   "sig": "4RrfBy4Gx7ABSCcrMbCyHyGusndQdVkk6sK7b8GQdzEkAjQ6x2kRgNuSYA9RwCZJmcPsWcFPebBcMh2Z3ipwFAoe"
+  },
+  {
+   "label": "Same app served locally: open a position NFT and add 0.02 SOL of liquidity in one transaction",
+   "sig": "5x8bXRFSC4mdpaL2hjU96hWggdDQYRkjUxRFWx9MR9qg7tSrm2pRwgN92HpDzSH6PiQNRNeTqEGYq2UQacbKFzPr"
+  },
+  {
+   "label": "Same app served locally: add 0.01 SOL more to the same position",
+   "sig": "8s5aC2XSH8ZLgdP8YMVDuPdPEH5m1wS152BycymvC21ZuYLryGrpyQSrJVSj8uNbNr41eiFM1Hje2LjWHRwaFPC"
+  },
+  {
+   "label": "Same app served locally: claim the position fees",
+   "sig": "5NeuSpYEqwi1W7M3uSR6HMgfdBWmihRbVNgcbp9z1nVriUfc3SnBg9ZSLehxPkdXoAYGqePyrHFQh9zGv8ptxUNQ"
+  },
+  {
+   "label": "Same app served locally: remove 50% of the liquidity",
+   "sig": "643N7occkXdhdrrKwbpdDUomwt6H7xejFnAQ1Gr4jFcnKgCvrd4USfiEzHgKZuQotNGCpicHZjjNang5KgmxUiV1"
+  },
+  {
+   "label": "Same app served locally: remove 100%, claim, close the position and burn its NFT",
+   "sig": "3QL2u9LsDYAdDJXv6u9EdKrHauvJ795FNFUtZzsEWFZwixDitv74S3fBzAUWahSG1UL3GLjjUnXZMmAwEjKdBxFG"
+  }
+ ],
+ "verified": "2026-12-06",
+ "mainnet": null
+}
