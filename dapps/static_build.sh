@@ -3,6 +3,8 @@
 set -euo pipefail
 slug=$1; src=$2; out=$(cd "$(dirname "$0")" && pwd)/static/$slug; rm -rf "$out"; mkdir -p "$out"
 case $slug in
+  marinade) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL, against the devnet deployment in dapps/deployed/marinade.json
+     cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
   meteora-damm-v2) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL with @meteora-ag/cp-amm-sdk maths, against the devnet deployment in dapps/deployed/meteora-damm-v2.json
      cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
   raydium-cpmm) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL, against the devnet deployment in dapps/deployed/raydium-cpmm.json

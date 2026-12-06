@@ -1,0 +1,130 @@
+{
+ "slug": "marinade",
+ "name": "Marinade: liquid staking with mSOL on Devnet",
+ "network": "devnet",
+ "program": "2TxjisCZWZTD2puV7TW9f1y33vC36MmAD2sAMyVsGK6j",
+ "fork": "https://github.com/Blockchains/liquid-staking-program",
+ "commit": "347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4",
+ "upstream": "https://github.com/marinade-finance/liquid-staking-program",
+ "steps": [
+  {
+   "cmd": "cargo-build-sbf --tools-version v1.54 --arch v3 --features solcollege-devnet (Solana CLI 3.1.10)",
+   "exit": 0,
+   "tail": [
+    "marinade_finance.so 802944 bytes sha256 034bdd319134139611a172bbe014e4d7708f1b9b2a7a24ff649b20b0cd91e560"
+   ]
+  },
+  {
+   "cmd": "solana program deploy marinade_finance.so --program-id <marinade keypair> -u devnet",
+   "exit": 0,
+   "tail": [
+    "Program Id: 2TxjisCZWZTD2puV7TW9f1y33vC36MmAD2sAMyVsGK6j",
+    "Signature: 452LxtAhuyKuAsEvBqrSQd1X2VUd1fQUmeau2nv7a7UttzF5HbWA8YThupY55NrkQwMpZnGACbUxMydEMckuY1ru"
+   ]
+  }
+ ],
+ "accounts": {
+  "state": "F5XM3QKYBsrs8fpEPcLr9TfExa4RoZ83f6YFwmfaN1U6",
+  "stake_list": "4WitthyLVpsKcXqvRSjcaBT9ismDcWhMksTNzE6CjJcc",
+  "validator_list": "27JwEUpewmqZpQUY5HGwFw8ubLF7BBUXjdfouJZr59gK",
+  "msol_mint": "HVH7ZqguCxM1RmeoxTXz6hSSMgvF5FPX7dxXMycDGbCh",
+  "lp_mint": "GsLgG7nvyxaaY1FLdBaHfxG3muQYBAouEprDs2kxZg9F",
+  "liq_pool_msol_leg": "FLbqCVfiE4fi9As2PNdhXwd9BMviBDckZtAtWg43Kdhh",
+  "liq_pool_sol_leg_pda": "G1rMG1WNBubgdbB7CwdV4ZddYiTpsYQ49hRBnUYSLaLz",
+  "reserve_pda": "heP77X4R3z6Q4hBvQ3rfhpWpx7AbcqLXmrCUQ1zSb19",
+  "treasury_msol": "9D9Xx6FUENBkRidgiRmN7EUR8u9jkZF33F4Ln3kitq54",
+  "msol_mint_authority": "3fwbZS3TrECbKcWGbU2AXud63BS1WBfipTWoF3ckpqMU",
+  "lp_mint_authority": "FDx1YoTJneGDcZogti63whRj3zVAju2yKBGW3qiz25oJ",
+  "msol_leg_authority": "x96xDqsmLadDb5C9covKjvoGpLzwtaguiYj8Rvwttbs",
+  "stake_deposit_authority": "EBy1w9ZHTa3H44LwULLGv4mW2LcwzDktbCChCUVtHZsZ",
+  "stake_withdraw_authority": "G5CNSbC1tHjZ2nwiFuffMgomdxnBcB4WUXnBJSGfJrxY",
+  "validator_vote": "vgcDar2pryHvMgPkKaZfh8pQy4BJxv7SpwUG7zinWjG",
+  "stake_account_0": "4fZeCaDsACCu9jyesiPPcrNCvBiNNnCf5U761Sopi6LL",
+  "program_data": "7Ct8uZc78BtJzC8K4PMYp7iZ34VNajjf88yVSsbgdGF7",
+  "upgrade_authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+ },
+ "sigs": [
+  {
+   "label": "Deploy marinade_finance.so (802,944 bytes, SBPF v3, sha256 034bdd31…) as an upgradeable program",
+   "sig": "452LxtAhuyKuAsEvBqrSQd1X2VUd1fQUmeau2nv7a7UttzF5HbWA8YThupY55NrkQwMpZnGACbUxMydEMckuY1ru"
+  },
+  {
+   "label": "Create the state, stake list and validator list accounts (program-owned, zeroed)",
+   "sig": "2KBmL998Rbj1m93yutqvVRVRuzriK1wEeHgCmWLmEXhB7BY4gJvDZKqu3V5BmN9KQLkbDnj4jBJqp79dcDxpJf6"
+  },
+  {
+   "label": "Create the mSOL mint (authority PDA 'st_mint'), the LP mint (authority PDA 'liq_mint') and the pool's mSOL leg",
+   "sig": "2xbLHT8TwmdcQt2GifhthMYgeVAKLK9ccb2riobHATpPPpNBZbnsWBxZkb1fzPsATRhEo43bo2JMv4Hk88XjANv4"
+  },
+  {
+   "label": "initialize: 5% rewards fee, liquid-unstake fee 0.3%–3% (target 50 SOL), 25% treasury cut, min stake 0.01 SOL",
+   "sig": "5sKYmx3iKoqyXKwhNwYtnZCssem11UKqw1gbv36FYNXL85YaUHXNBgMvSHGkAyeNSWXM2jMyitK5u9Wrh2qB7Wmo"
+  },
+  {
+   "label": "add_validator vgcDar2p… (score 100) by the validator manager",
+   "sig": "58QkSQjDhByEU6h3XLKaNbSYmhqhBbVVHXg6u6MLNFj4XWNjqass2A8u6JwTbWPSk7jwq7HJNnkjE8iT2pZUjKXx"
+  },
+  {
+   "label": "Admin add_liquidity 1 SOL: seeds the liquid-unstake pool",
+   "sig": "2eywH6ARnJGjQP1mqucSwki68wmSUjijt9hjP5DscSe9XwgtfoURMdAjKqRuDUHdg2CZHEZNKD68WGaMVAVwGsen"
+  },
+  {
+   "label": "Admin deposit 1 SOL → 1 mSOL (SOL waits in the reserve PDA)",
+   "sig": "3giQTYKZNoTFQkPPgcd6pcz1AYeMQ1x9HmdhJEnQJ2yp7J4Jsz1RSS7xuKsU5PE9Qkrk1D5gS6c27xhrYZ9yVcWg"
+  },
+  {
+   "label": "Crank stake_reserve: the reserve is delegated to the validator in a new stake account 4fZeCaDs…",
+   "sig": "n3fBNqeaUCS5u5mk5Pf1EiRQwxYTkzaDza5mPANGHcP11nWy5AXz56iaZjvSn7nvASVLjcDzEknyyFjJoatMiQQ"
+  },
+  {
+   "label": "student-1 deposit 0.5 SOL → 0.5 mSOL (mSOL = SOL × supply / total staked)",
+   "sig": "325dznhLxGVhd4iZHLinmHYqiBs52tCn2UM1kvHo5Jqp44j424i4sG2QbgwS2y8YYURu5bt6UdPJy5nw6SKcryBK"
+  },
+  {
+   "label": "student-1 liquid_unstake 0.1 mSOL → 0.097027 SOL now (2.97% fee to the pool and treasury)",
+   "sig": "59wyvSXcecRMMfMug8MTgoWzd7gMkfodUP2oKiuukrqVv4d7EVU3J2Ep8wxc3kDuY5q8caMJxd8GFtJk4EANQium"
+  },
+  {
+   "label": "student-1 add_liquidity 0.2 SOL → LP tokens",
+   "sig": "5zEfC8dRz9Rc5NJCQQQJKb51iExDkCMuTtAxKNrdUnqeDmncFRa7L6dLDm328iE3JehiDnCecwcENhZDvX4kj4eU"
+  },
+  {
+   "label": "student-1 remove_liquidity half of the LP (SOL + mSOL back)",
+   "sig": "5Vp9QYtfg4XZ2rH94uZt3m3Ao8oF6SwrqLqU8vxMVMyTGWGnDZUtd7Eh9cHSWQdSf6xYCyjNUpcj6LDSSq518V9o"
+  },
+  {
+   "label": "student-1 order_unstake 0.05 mSOL → delayed-unstake ticket FMeH6Mms…",
+   "sig": "3ME6YNr1aKKf6vc4cbYVvhL3sqdsEFw55TfffAsEz3LrNwWHsAHbyT95HXaM6wxN2wcKGaJTNgmEXs4ooTTRhts8"
+  },
+  {
+   "label": "Admin emergency pause, then resume",
+   "sig": "4P1C1EfcD8HB9rW8ApjtmKGhoeAk88WE7sJvtFatq4i1jAqbR4uksPBDqnzGu455V15v94K4QjPyEsAKgBwHrghD"
+  },
+  {
+   "label": "App (local build), injected test wallet 6qhT3WSH…: stake 0.1 SOL",
+   "sig": "3SXhrD6kzEWcWrRutNfdQmnmzD3bfD4YPNGYV8ePtgrT57CrCNuFWzd68DnCcGSEoMsnPrMuSvigAz92Fxwvmg9L"
+  },
+  {
+   "label": "App (local build), injected test wallet 6qhT3WSH…: unstake 0.02 mSOL now",
+   "sig": "QEtK4gs3GyYETajPCyeNaFYr2epN2zh7rr9H7W88xPKtsWHinSoAcH9qfb59TqB4Gci4CKoddcd8ZGfnss6YH2h"
+  },
+  {
+   "label": "App (local build), injected test wallet 6qhT3WSH…: order a delayed unstake of 0.02 mSOL (ticket)",
+   "sig": "sWzGmyWykun3CzLPjkvk9SP5Tob85mUgmvXg5rne65WRCkfVZgswQuAUQFoBS9Vo5JKqaYxJMhA7KABSeAFNcop"
+  },
+  {
+   "label": "App (local build), injected test wallet 6qhT3WSH…: add 0.05 SOL of liquidity",
+   "sig": "3eUsZ5zHVc5s1h8twNFxzgTN58zBZSb7F8cR5beG2SPbeaaJ3RXm1LECo6g7uJFXAtLfrwZhBxN82gV2z97qCC3F"
+  },
+  {
+   "label": "App (local build), injected test wallet 6qhT3WSH…: remove 50% of the LP",
+   "sig": "5nG83Q11te2Vs6PMGN1jhCbMACtJRudoQjPP1zrx53UGHyEW76crJouaavMdnfSV4zUt3RwN1Z6NzAZafWfNJCoJ"
+  },
+  {
+   "label": "App (local build), injected test wallet 6qhT3WSH…: remove the remaining 100%",
+   "sig": "2ig4Xoo9jFL6o7v3zSEoAcoJoSiVYXVJf46AQFRr9yxqALYvdHecBGMvi1qXWarPsyP2RJrLdXW8hbtuNqYgmCD"
+  }
+ ],
+ "verified": "2026-12-06",
+ "mainnet": null
+}

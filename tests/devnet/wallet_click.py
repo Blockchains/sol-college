@@ -213,6 +213,39 @@ def run(pg):
         log(step='lp_after_remove_100', lp=pg.get_by_test_id('lp-bal').inner_text())
         pg.get_by_label('Percent of LP to withdraw').fill('10'); act('reject_remove_with_no_lp_via_ui (client-side guard)', 'Remove liquidity')
         log(step='pool_after', price=pg.get_by_test_id('price').inner_text(), scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
+    elif app == 'marinade':
+        # Marinade liquid staking (Sol.College devnet deployment): stake, instant unstake, delayed ticket (+ early claim rejected), add/remove unstake liquidity, client-side guards
+        pg.goto(base, wait_until='domcontentloaded'); pump(pg, 6000)
+        log(step='state_loaded', price=pg.get_by_test_id('price').inner_text(), tvl=pg.get_by_test_id('tvl').inner_text(), fee=pg.get_by_test_id('fee').inner_text(),
+            scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
+        pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800)
+        pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 5000); pg.wait_for_function('document.querySelector("[data-testid=wallet]").innerText.length > 30', timeout=15000)
+        log(step='connected', connected=ADDR[:4] in pg.get_by_test_id('wallet').inner_text(), wallet_shown=pg.get_by_test_id('wallet').inner_text()[:60], sol=pg.get_by_test_id('bal-sol').inner_text(), msol=pg.get_by_test_id('bal-msol').inner_text())
+        def act(label, button):
+            stx = lambda: pg.get_by_test_id('status').inner_text()
+            n = len(SENT); prev = stx(); (pg.get_by_role('button', name=button, exact=True) if isinstance(button, (str, re.Pattern)) else button).click(); st = ''
+            for _ in range(60):
+                pump(pg, 1000); st = stx()
+                if st == prev: continue
+                if ' confirmed' in st or 'failed' in st or 'Enter ' in st or 'Not enough' in st or 'no LP' in st or 'no mSOL' in st: break
+            sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html())
+            log(step=label, status=st[:300], sig=sigs[0] if sigs and 'confirmed' in st else None, sent=sigs_new(n)); pump(pg, 2500)
+        pg.get_by_label('Stake amount', exact=True).fill('0'); act('reject_stake_zero_via_ui (client-side guard)', 'Stake')
+        pg.get_by_label('Stake amount', exact=True).fill('0.1'); log(step='stake_quote', quote=pg.get_by_test_id('stake-quote').inner_text()); act('stake_0.1_SOL_via_ui', 'Stake')
+        log(step='after_stake', msol=pg.get_by_test_id('bal-msol').inner_text(), worth=pg.get_by_test_id('msol-worth').inner_text())
+        pg.get_by_label('Unstake amount', exact=True).fill('0.02'); log(step='unstake_quote', quote=pg.get_by_test_id('unstake-quote').inner_text()); act('liquid_unstake_0.02_mSOL_via_ui', 'Unstake now (pay fee)')
+        pg.get_by_label('Unstake amount', exact=True).fill('0.02'); act('order_delayed_unstake_0.02_mSOL_via_ui', 'Order delayed unstake (ticket)')
+        log(step='tickets_listed', count=pg.get_by_test_id('ticket').count(), first=pg.get_by_test_id('ticket').first.inner_text()[:200] if pg.get_by_test_id('ticket').count() else '')
+        if pg.get_by_test_id('ticket').count(): act('reject_claim_before_epoch_boundary_via_ui (program: TicketNotDue)', pg.get_by_test_id('ticket').first.get_by_role('button', name='Claim SOL'))
+        pg.get_by_label('Unstake amount', exact=True).fill('1000'); act('reject_unstake_more_than_held_via_ui (client-side guard)', 'Unstake now (pay fee)')
+        pg.get_by_label('Liquidity SOL amount', exact=True).fill('0.05'); act('add_liquidity_0.05_SOL_via_ui', 'Add liquidity')
+        log(step='lp_after_add', lp=pg.get_by_test_id('lp-bal').inner_text(), share=pg.get_by_test_id('lp-share').inner_text(), worth=pg.get_by_test_id('lp-worth').inner_text())
+        pg.get_by_label('Percent of LP to remove', exact=True).fill('50'); act('remove_50pct_liquidity_via_ui', 'Remove liquidity')
+        pg.get_by_label('Percent of LP to remove', exact=True).fill('100'); act('remove_100pct_liquidity_via_ui', 'Remove liquidity')
+        log(step='lp_after_remove_100', lp=pg.get_by_test_id('lp-bal').inner_text())
+        pg.get_by_label('Percent of LP to remove', exact=True).fill('10'); act('reject_remove_with_no_lp_via_ui (client-side guard)', 'Remove liquidity')
+        log(step='state_after', price=pg.get_by_test_id('price').inner_text(), liq=pg.get_by_test_id('liq-sol').inner_text(), msol=pg.get_by_test_id('bal-msol').inner_text(),
+            scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
     elif app == 'meteora':
         # Meteora DAMM v2 (Sol.College devnet deployment): swap both ways, open a position, add to it, claim fees, remove part then all (closes the position), client-side guards
         pg.goto(base, wait_until='domcontentloaded'); pump(pg, 6000)

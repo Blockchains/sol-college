@@ -1,0 +1,448 @@
+{
+ "title": "Marinade: run liquid staking with mSOL on Devnet",
+ "summary": "Deploy Marinade's liquid-staking program to Devnet, initialize its state, mSOL mint and unstake liquidity pool, delegate the reserve to a validator with the crank, then stake, unstake instantly, order a delayed-unstake ticket and provide liquidity from a browser app built on the program's own IDL.",
+ "what": "Marinade (`liquid-staking-program`) is one of Solana's largest liquid-staking protocols. You deposit SOL and get **mSOL**, a token that represents your share of all the SOL Marinade has staked across many validators. mSOL stays in your wallet and can be used anywhere, while the SOL behind it earns stake rewards, so one mSOL is worth a little more SOL every epoch.\n\nGetting SOL back has two routes. **Unstake now** sells mSOL to a SOL/mSOL liquidity pool for a fee between 0.3% and 3%, set by how much SOL the pool holds. **Delayed unstake** burns mSOL for a *ticket* that pays its full value after the next epoch boundary, once the stake behind it has cooled down.\n\nSol.College deployed its own copy of the program to Devnet (program `2TxjisCZWZTD2puV7TW9f1y33vC36MmAD2sAMyVsGK6j`) and initialized one Marinade instance: state `F5XM3QKY…`, mSOL mint `HVH7Zqgu…`, one validator, and an unstake pool seeded with 1 SOL.",
+ "app_note": "A static Vite + TypeScript app in the fork (`solcollege-devnet/app`). Every instruction is built from the program's own IDL (`anchor idl build`) with **@coral-xyz/anchor 0.32.1** and **@solana/web3.js 1.98.4**, and wallets connect through Wallet Standard. The program is upstream code with one off-by-default Cargo feature, `solcollege-devnet`, that swaps in this deployment's program id. Admin and fee keys are set in `initialize`, so Marinade's own keys appear nowhere. Devnet now rejects new SBPF v0–v2 programs (SIMD-0500), so it is built with `--arch v3`.",
+ "try_steps": [
+  {
+   "do": "Get about 0.3 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; faucet.solana.com). Open [the app](/dapps/marinade/).",
+   "see": "The **Marinade pool** card: the mSOL price (1 SOL per mSOL until rewards are booked), total staked, the reserve, the mSOL supply, SOL and mSOL in the unstake pool, and the current instant-unstake fee."
+  },
+  {
+   "do": "Press **Connect Wallet** and pick your wallet.",
+   "see": "Your SOL and mSOL balances and what your mSOL is worth, then four cards: Stake, Unstake, Tickets, Liquidity."
+  },
+  {
+   "do": "Type `0.1` under **Stake amount**, read the quote and press **Stake**.",
+   "see": "About 0.1 mSOL quoted. After signing, the status line says confirmed with a link; your mSOL balance rises by the quote."
+  },
+  {
+   "do": "Type `0.02` under **Unstake amount** and read both quotes, then press **Unstake now (pay fee)**.",
+   "see": "About 0.0194 SOL now (fee near 3%, because the pool holds only about 1 SOL against a 50 SOL target) versus 0.02 SOL later. The SOL arrives in the same transaction."
+  },
+  {
+   "do": "Type `0.02` again and press **Order delayed unstake (ticket)**.",
+   "see": "A new ticket under **Tickets**: its SOL value, the epoch it was ordered in and the epoch you can claim it. Pressing **Claim SOL** now is refused by the program with `TicketNotDue`."
+  },
+  {
+   "do": "Type `0.05` under **Liquidity SOL amount** and press **Add liquidity**, then remove `50` and `100` percent.",
+   "see": "Your LP, pool share and what it is worth in SOL + mSOL; after removing 100% the LP is 0 and the SOL (plus any mSOL the pool bought) comes back."
+  },
+  {
+   "do": "Come back after the epoch shown on your ticket (plus 30 minutes) and press **Claim SOL**.",
+   "see": "The ticket's full SOL value is paid from the reserve and the ticket account is closed, refunding its rent to you."
+  }
+ ],
+ "diagram": "program  2TxjisCZWZTD2puV7TW9f1y33vC36MmAD2sAMyVsGK6j  (upgrade authority = Sol.College deployer BP1uw…)\n\nState  F5XM3QKY…   admin, fees, totals: active stake, cooling down, reserve, mSOL supply, tickets owed\n  ├─ stake list  4WitthyL…      every stake account the program controls\n  ├─ validator list  27JwEUpe…  validators and their target scores\n  ├─ reserve PDA [state, \"reserve\"]          heP77X4R…   SOL waiting to be staked or paid to tickets\n  ├─ mSOL mint (authority PDA [state, \"st_mint\"])      HVH7Zqgu…\n  └─ liquidity pool\n       SOL leg PDA [state, \"liq_sol\"]        G1rMG1WN…\n       mSOL leg (authority PDA [state, \"liq_st_sol_authority\"])  FLbqCVfi…\n       LP mint (authority PDA [state, \"liq_mint\"])           GsLgG7nv…\n\ndeposit:          SOL ──▶ pool SOL leg (buys its mSOL first) ──▶ rest to reserve, mint mSOL\nliquid_unstake:   mSOL ──▶ pool mSOL leg       pool SOL leg ──(minus fee)──▶ you\norder_unstake:    burn mSOL ──▶ ticket (lamports owed, epoch)        claim: reserve ──▶ you\nstake_reserve:    reserve ──▶ new stake account delegated to a validator (crank, anyone)",
+ "accounts": [
+  [
+   "State",
+   "keypair account `F5XM3QKY…` (667 bytes)",
+   "Admin and manager keys, fee settings, the liquidity pool settings, and the totals that price mSOL: active balance, cooling down, available reserve, mSOL supply, circulating tickets"
+  ],
+  [
+   "Reserve PDA",
+   "`[state, \"reserve\"]` → `heP77X4R…`",
+   "Holds deposited SOL until the crank stakes it, and the SOL that pays claimed tickets"
+  ],
+  [
+   "mSOL mint",
+   "`HVH7Zqgu…`, mint authority PDA `[state, \"st_mint\"]`",
+   "Only the program can mint mSOL; supply is mirrored in `state.msol_supply`"
+  ],
+  [
+   "Liquidity pool",
+   "SOL leg PDA `[state, \"liq_sol\"]` → `G1rMG1WN…`; mSOL leg `FLbqCVfi…`; LP mint `GsLgG7nv…`",
+   "Buys mSOL for SOL instantly; LPs own both legs pro rata"
+  ],
+  [
+   "Stake list / validator list",
+   "`4WitthyL…` / `27JwEUpe…`",
+   "Fixed-size lists of the stake accounts and validators the program manages"
+  ],
+  [
+   "Ticket",
+   "keypair account, 88 bytes, owned by the program",
+   "state, beneficiary, lamports owed, created epoch; closed on claim"
+  ]
+ ],
+ "instructions": [
+  {
+   "name": "`deposit`: SOL in, mSOL out",
+   "refs": [
+    {
+     "path": "programs/marinade-finance/src/instructions/user/deposit.rs",
+     "a": 89,
+     "b": 175,
+     "note": "pool first, then mint"
+    },
+    {
+     "path": "programs/marinade-finance/src/state/mod.rs",
+     "a": 212,
+     "b": 251,
+     "note": "total_virtual_staked_lamports"
+    }
+   ],
+   "steps": [
+    "The mSOL you get is `lamports × msol_supply / total_virtual_staked_lamports`: your share of all SOL under control, minus what tickets already owe.",
+    "Before minting, the program **sells you mSOL from the liquidity pool's mSOL leg** if it has any. That rebalances the pool back toward SOL at no fee to you; only the rest of your SOL goes to the reserve and is minted.",
+    "`require_gte!(lamports, min_deposit)` rejected the 0-lamport deposit (6039) and `require!(!paused)` the deposit while paused (6077); both are under Proof."
+   ]
+  },
+  {
+   "name": "`liquid_unstake`: exit now through the pool",
+   "refs": [
+    {
+     "path": "programs/marinade-finance/src/instructions/liq_pool/liquid_unstake.rs",
+     "a": 60,
+     "b": 140,
+     "note": "fee and transfers"
+    },
+    {
+     "path": "programs/marinade-finance/src/state/liq_pool.rs",
+     "a": 60,
+     "b": 79,
+     "note": "linear_fee"
+    }
+   ],
+   "steps": [
+    "The fee is computed on the SOL the pool will have **after** you take yours: `linear_fee(available − yours)` falls from `lp_max_fee` (3%) to `lp_min_fee` (0.3%) as that number approaches `lp_liquidity_target` (50 SOL here).",
+    "The fee is charged in mSOL. 25% of it (`treasury_cut`) goes to the treasury mSOL account and the rest stays in the pool for LPs.",
+    "student-1 unstaked 0.1 mSOL with about 1 SOL in the pool and received 0.097027 SOL, about a 2.97% fee."
+   ]
+  },
+  {
+   "name": "`order_unstake` and `claim`: exit at full value with a ticket",
+   "refs": [
+    {
+     "path": "programs/marinade-finance/src/instructions/delayed_unstake/order_unstake.rs",
+     "a": 42,
+     "b": 120,
+     "note": "burn + ticket"
+    },
+    {
+     "path": "programs/marinade-finance/src/instructions/delayed_unstake/claim.rs",
+     "a": 55,
+     "b": 110,
+     "note": "due checks"
+    }
+   ],
+   "steps": [
+    "`order_unstake` burns your mSOL and writes a ticket with its SOL value. That SOL is added to `circulating_ticket_balance`, so it no longer backs mSOL.",
+    "`created_epoch` is the current epoch, **plus one if `stake_reserve` already ran this epoch**, because that SOL may have just been staked. That is why the app's ticket says 'claimable in epoch 1229' for an order placed in 1227.",
+    "`claim` requires `clock.epoch ≥ created_epoch + 1` (TicketNotDue 6020, under Proof) and, in exactly that epoch, 30 minutes since the epoch started (TicketNotReady 6021), so the bot has time to withdraw cooled-down stake into the reserve."
+   ]
+  },
+  {
+   "name": "`add_liquidity` and `remove_liquidity`: be the exit",
+   "refs": [
+    {
+     "path": "programs/marinade-finance/src/instructions/liq_pool/add_liquidity.rs",
+     "a": 65,
+     "b": 130,
+     "note": "LP minted"
+    },
+    {
+     "path": "programs/marinade-finance/src/instructions/liq_pool/remove_liquidity.rs",
+     "a": 68,
+     "b": 110,
+     "note": "pro-rata out"
+    }
+   ],
+   "steps": [
+    "Pool value = SOL leg (minus its rent) + the SOL value of the mSOL leg. You get `lamports × lp_supply / pool value` LP tokens.",
+    "Remove pays `LP × leg / lp_supply` of **both** legs, so you may get some mSOL back if people unstaked through the pool while you were in it."
+   ]
+  },
+  {
+   "name": "`stake_reserve`: the crank",
+   "refs": [
+    {
+     "path": "programs/marinade-finance/src/instructions/crank/stake_reserve.rs",
+     "a": 96,
+     "b": 180,
+     "note": "delegate the reserve"
+    }
+   ],
+   "steps": [
+    "Anyone can call it. It moves SOL from the reserve into a new stake account delegated to the validator furthest below its target share, and records it in the stake list.",
+    "It is only allowed in the last `slots_for_stake_delta` slots of an epoch. The lab sets that to a full epoch so you can watch it at any time."
+   ]
+  }
+ ],
+ "innovation": {
+  "title": "two exits for one token",
+  "text": "Native staking locks SOL to a validator and takes an epoch to undo. Marinade keeps stake spread across validators and gives holders a liquid token, and it solves the exit problem twice: a pool that pays SOL immediately for a fee, and tickets that pay full value later. The pool's fee curve is the clever part: it is cheap when the pool is full and expensive when it is nearly empty, which tells LPs when liquidity is needed and pays them for providing it.",
+  "refs": [
+   {
+    "path": "programs/marinade-finance/src/state/liq_pool.rs",
+    "a": 60,
+    "b": 79,
+    "note": "the fee curve"
+   }
+  ],
+  "more": [
+   "Deposits buy back the pool's mSOL first, so the pool refills its SOL leg without anyone paying a fee.",
+   "mSOL price = total_virtual_staked_lamports / msol_supply. It changes only when the `update` crank books rewards or slashing, never on deposit or withdraw."
+  ]
+ },
+ "frontend": [
+  {
+   "title": "Quote with the program's own maths",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 37,
+     "b": 45,
+     "note": "share maths and linear_fee"
+    },
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 113,
+     "b": 131,
+     "note": "stake and unstake quotes"
+    }
+   ],
+   "steps": [
+    "The app reads `State` through the IDL and recomputes `total_virtual_staked_lamports` the same way the program does, so quotes match the transaction to the lamport.",
+    "The instant-unstake quote applies `linear_fee` to the liquidity left after you, exactly as liquid_unstake.rs does."
+   ]
+  },
+  {
+   "title": "A transaction with two signers",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 193,
+     "b": 200,
+     "note": "doDelayed: create the ticket + order_unstake"
+    }
+   ],
+   "steps": [
+    "The ticket is a fresh keypair account: the app creates it with `SystemProgram.createAccount` owned by the program and `partialSign`s with the new key before the wallet signs as payer and mSOL owner.",
+    "Tickets are found with `getProgramAccounts` filtered by size 88 and by the state and beneficiary fields (memcmp at offsets 8 and 40)."
+   ]
+  },
+  {
+   "title": "Use the Clock sysvar for timing",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 56,
+     "b": 78,
+     "note": "loadPool reads Clock"
+    }
+   ],
+   "steps": [
+    "Whether a ticket is claimable depends on `clock.epoch` and `clock.epoch_start_timestamp`, so the app reads those from the Clock sysvar account rather than from block times."
+   ]
+  }
+ ],
+ "exercises": [
+  {
+   "title": "Price mSOL yourself",
+   "steps": [
+    "Open the state account in the explorer or fetch it with the IDL.",
+    "Compute `(validator_system.total_active_balance + stake_system.delayed_unstake_cooling_down + emergency_cooling_down + available_reserve_balance − circulating_ticket_balance) / msol_supply`."
+   ],
+   "expect": "Exactly 1.0 here, because no rewards have been booked yet; the app's price line shows the same.",
+   "hint": "All fields are in lamports; `msol_price` in the state is the same number as a 32.32 fixed-point value (4294967296 = 1.0).",
+   "approach": "Explain which instruction would change it, and why deposit and order_unstake do not."
+  },
+  {
+   "title": "Predict the instant-unstake fee",
+   "steps": [
+    "Read the pool's SOL leg balance and subtract the rent-exempt minimum.",
+    "Compute `300 − 270 × (available − your SOL) / 50 SOL` basis points.",
+    "Unstake 0.02 mSOL now and compare."
+   ],
+   "expect": "The fee in the app's quote and in the program log (`msol_fee`) match your number.",
+   "hint": "lp_max_fee 300 bp, lp_min_fee 30 bp, target 50 SOL.",
+   "approach": "Repeat after adding 0.05 SOL of liquidity: the fee falls a little for everyone."
+  },
+  {
+   "title": "Claim a ticket",
+   "steps": [
+    "Order a delayed unstake, note the 'claimable in epoch' line, and come back then (plus 30 minutes).",
+    "Press Claim SOL."
+   ],
+   "expect": "The ticket's SOL arrives and the ticket account disappears; its rent comes back to you.",
+   "hint": "If it fails with 6021, the epoch has started less than 30 minutes ago.",
+   "approach": "Read claim.rs L69-L84 and say which error you would get one minute after the boundary."
+  }
+ ],
+ "not_covered": "Exercised end to end: deploy, initialize, add_validator, add_liquidity, deposit (from the pool and by minting), stake_reserve, liquid_unstake, order_unstake, remove_liquidity and emergency pause/resume, from a script and from the hosted UI, plus six on-chain rejections. Not exercised yet: the update cranks that book rewards into the mSOL price, deactivate_stake / merge_stakes, deposit_stake_account, withdraw_stake_account, partial and emergency unstake, validator scoring and a ticket claim (the recorded tickets are due in epoch 1229).",
+ "path_order": 20,
+ "path_stage": 3,
+ "difficulty": "Advanced",
+ "time": "90 min",
+ "objectives": [
+  "Explain what backs mSOL and compute its price from the state account.",
+  "Quote a deposit and an instant unstake exactly, including the liquidity-pool fee curve.",
+  "Explain the two exits (pool and ticket), when a ticket becomes claimable and why.",
+  "Read six rejected transactions back to the program code that refused them.",
+  "Drive stake, unstake, tickets and liquidity from a browser with Anchor and Wallet Standard, including a transaction with a second signer."
+ ],
+ "prereqs": [
+  "Phantom on Devnet with about 0.3 practice SOL.",
+  "Comfort with SPL tokens, associated token accounts and PDAs (Stage 1–2 of the [learning path](/lessons/path/)).",
+  "Helpful: what an epoch and a stake account are on Solana."
+ ],
+ "concepts": [
+  "staking",
+  "pda",
+  "seeds",
+  "mint",
+  "token-account",
+  "authority",
+  "invoke-signed",
+  "fee",
+  "liquidity",
+  "clock",
+  "sysvar",
+  "rent",
+  "idl",
+  "wallet-standard"
+ ],
+ "build": {
+  "dir": "programs/marinade-finance",
+  "anchor": "0.31.1",
+  "test": "cargo test -p marinade-finance --features solcollege-devnet --lib (5 tests, host rustc 1.89.0)",
+  "note": "anchor-lang 0.31.1. Built with cargo-build-sbf from Solana CLI 3.1.10 with platform-tools v1.54 for SBPF v3: `cargo-build-sbf --tools-version v1.54 --arch v3 --features solcollege-devnet`. On-chain bytes match the build (sha256 034bdd319134139611a172bbe014e4d7708f1b9b2a7a24ff649b20b0cd91e560). IDL: `anchor idl build -- --features solcollege-devnet`. App: `solcollege-devnet/app` (`npm install && npm run build`). Scripts: `solcollege-devnet/scripts` (`node bootstrap.mjs all`).",
+  "ran": "Program build, IDL build, 5 Rust unit tests, devnet deploy, scripts/bootstrap.mjs all, and the hosted-app click-through, all on 2026-12-06."
+ },
+ "functional": "full",
+ "content_version": "2026-12-06.1",
+ "content_review": "2026-12-06",
+ "content_owner": "Sol.College curriculum",
+ "student_outcome": "Stake, unstake and provide unstake liquidity on a real Marinade deployment on Devnet from a browser app, compute the mSOL price and the instant-unstake fee from on-chain state, and explain from the program source when a delayed-unstake ticket can be claimed.",
+ "delivery": "Browser practice + IDL/Anchor code reading + evidence inspection + optional local build and redeploy",
+ "track": "application-lab",
+ "assessment": {
+  "purpose": "Determine whether the student understands what backs a liquid-staking token, how the two exits are priced and when each pays.",
+  "criteria": [
+   {
+    "id": "c1",
+    "title": "Prices mSOL",
+    "question": "From the state account, what is one mSOL worth in SOL, and which fields did you use?",
+    "not_yet": "Reads a market price or assumes 1:1 forever.",
+    "support": "Correct after reading total_virtual_staked_lamports.",
+    "independent": "Sums active, cooling down and available reserve, subtracts circulating tickets, divides by msol_supply.",
+    "misconception": "mSOL is pegged 1:1 to SOL."
+   },
+   {
+    "id": "c2",
+    "title": "Quotes the instant exit",
+    "question": "Why did unstaking 0.1 mSOL cost about 3% here, and what would it cost with 50 SOL in the pool?",
+    "not_yet": "Thinks the fee is fixed.",
+    "support": "Finds linear_fee after a hint.",
+    "independent": "The fee is linear in the SOL left after the trade, from 3% at 0 to 0.3% at the 50 SOL target.",
+    "misconception": "The instant fee is a protocol tax unrelated to liquidity."
+   },
+   {
+    "id": "c3",
+    "title": "Times a ticket",
+    "question": "You order a delayed unstake in epoch N after the crank has run. When can you claim, and what errors would you see before then?",
+    "not_yet": "Says 'after one epoch'.",
+    "support": "Finds created_epoch + 1 after a hint.",
+    "independent": "created_epoch = N + 1 because stake_reserve ran, so claim from epoch N + 2 plus 30 minutes; TicketNotDue before that epoch, TicketNotReady in its first 30 minutes.",
+    "misconception": "Tickets are claimable at any epoch boundary."
+   },
+   {
+    "id": "c4",
+    "title": "Separates evidence",
+    "question": "Which signatures on this page prove your own work?",
+    "not_yet": "Cites the Proof signatures as their own.",
+    "support": "Distinguishes after a prompt.",
+    "independent": "Only signatures from their own wallet count; the Proof list is Sol.College's recorded run.",
+    "misconception": "Any successful signature on the lesson page counts as my mastery."
+   }
+  ]
+ },
+ "learning_loop": {
+  "objective": "Explain why the two ways out of mSOL pay different amounts, then prove it with your own wallet.",
+  "predict_question": "You hold 0.04 mSOL. You unstake 0.02 now and order a delayed unstake for the other 0.02. Which statement is true?",
+  "predict_options": [
+   {
+    "id": "same",
+    "label": "Both pay the same SOL; the ticket is just slower"
+   },
+   {
+    "id": "nowmore",
+    "label": "Unstake now pays more because it skips the wait"
+   },
+   {
+    "id": "ticketmore",
+    "label": "The ticket pays about 3% more here, because the instant route pays a fee set by how little SOL the pool holds"
+   }
+  ],
+  "predict_answer": "ticketmore",
+  "predict_why": "liquid_unstake charges linear_fee on the SOL left in the pool after you, and this pool holds about 1 SOL against a 50 SOL target, so the fee is near the 3% maximum. The ticket is paid from the reserve at the full mSOL value (the delayed-unstake fee is 0 in this instance).",
+  "act": "In practical mode: connect a Devnet wallet, stake 0.1 SOL, unstake 0.02 now, order a delayed unstake of 0.02, and note both amounts. In observation mode: open the recorded hosted-app signatures under Proof.",
+  "inspect": [
+   {
+    "id": "wallet",
+    "label": "Your wallet (short)",
+    "placeholder": "e.g. 6qhT…"
+   },
+   {
+    "id": "now",
+    "label": "SOL received unstaking now",
+    "placeholder": "e.g. 0.0194"
+   },
+   {
+    "id": "ticket",
+    "label": "Ticket value (SOL)",
+    "placeholder": "e.g. 0.02"
+   },
+   {
+    "id": "epoch",
+    "label": "Claimable in epoch",
+    "placeholder": "e.g. 1229"
+   },
+   {
+    "id": "sig",
+    "label": "Order signature (short)",
+    "placeholder": "e.g. sWzG…"
+   }
+  ],
+  "explain_question": "Why does order_unstake add an extra epoch when stake_reserve has already run this epoch?",
+  "transfer": "The admin raises lp_liquidity_target to 500 SOL without adding liquidity. What happens to the instant-unstake fee, and who benefits?"
+ },
+ "reference_release": {
+  "fork": "https://github.com/Blockchains/liquid-staking-program",
+  "commit": "347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4",
+  "program": "2TxjisCZWZTD2puV7TW9f1y33vC36MmAD2sAMyVsGK6j",
+  "so_sha256": "034bdd319134139611a172bbe014e4d7708f1b9b2a7a24ff649b20b0cd91e560",
+  "toolchain": {
+   "solana_cli": "3.1.10",
+   "platform_tools": "v1.54",
+   "sbpf": "v3",
+   "anchor_lang": "0.31.1",
+   "node": "22+",
+   "sdk": "@coral-xyz/anchor 0.32.1 + @solana/web3.js 1.98.4 + @solana/spl-token 0.4.13 (app and scripts)"
+  },
+  "practice_identities": [
+   [
+    "admin / deployer / managers",
+    "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+   ],
+   [
+    "student-1 (script)",
+    "see tests/devnet/logs (public key only)"
+   ],
+   [
+    "UI tester",
+    "6qhT3WSHPbuFK954DyAUapamZJnMdKwMdNVFzFH9MhcS"
+   ]
+  ],
+  "reset": "Delete solcollege-devnet/scripts/state.json and run `node bootstrap.mjs all` for a fresh state, mints and pool; copy the new addresses into app/src/deployment.json and rebuild. The program does not need redeploying.",
+  "backlog": [
+   "Run update_active each epoch so the mSOL price moves with real rewards",
+   "Claim the recorded tickets once due and add the claim to the proof",
+   "deposit_stake_account: deposit an existing stake account",
+   "Add a second validator and show stake_reserve choosing between them",
+   "Run the upstream TypeScript test suite against the fork in CI"
+  ]
+ }
+}

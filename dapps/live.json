@@ -6862,5 +6862,168 @@
     "limits": "The program also has these, which the app does not use: dynamic fees, fee schedulers and rate limiters, Token-2022 pools, rewards, position locks and vesting, splitting positions, delegates, the circuit breaker, and protocol-fee claims, which go through Meteora's separate protocol-fee program. The upstream TypeScript (LiteSVM) suite was not run. The program's 61 Rust unit tests pass at this commit.",
     "functional": "full",
     "functional_evidence": "The program is deployed and matches the build at the pinned commit. The operator, a static config and a 40 SOL SOL/scUSDC pool were created. A script landed swap2 (exact-in both ways and exact-out), create_position, add_liquidity, claim_position_fee and remove_liquidity on Devnet, and every quote matched the amount received. From the browser app, swaps, open position, add liquidity, claim fees, remove part, and remove all with close also landed. Four rejections are recorded on chain."
+  },
+  {
+    "slug": "marinade",
+    "name": "Marinade: liquid staking with mSOL on Devnet",
+    "lesson": "/explore/marinade/",
+    "app": "/dapps/marinade/",
+    "fork": "https://github.com/Blockchains/liquid-staking-program",
+    "commit": "347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4",
+    "program": "2TxjisCZWZTD2puV7TW9f1y33vC36MmAD2sAMyVsGK6j",
+    "programs": [
+      [
+        "marinade_finance",
+        "2TxjisCZWZTD2puV7TW9f1y33vC36MmAD2sAMyVsGK6j"
+      ]
+    ],
+    "app_kind": "Static Vite + TypeScript app in the fork (solcollege-devnet/app). Every instruction is built from the program's own IDL (anchor idl build, Anchor 0.31.1) with @coral-xyz/anchor 0.32.1 and @solana/web3.js 1.98.4; wallets connect through Wallet Standard. Actions: stake SOL for mSOL, unstake now through the liquidity pool, order a delayed-unstake ticket and claim it when due, add liquidity and remove any percent of your LP. Quotes reuse the program's share maths and fee curve. Program logic is upstream; one off-by-default Cargo feature (solcollege-devnet) swaps in this deployment's program id.",
+    "learn": "Marinade turns SOL into mSOL, a token whose SOL value only rises as stake rewards come in. The state account tracks every lamport under the program's control: active stake, stake cooling down and the reserve PDA. Minus the SOL already promised to unstake tickets, that total backs the whole mSOL supply, so deposit mints `SOL \u00d7 supply / total` and withdrawals pay `mSOL \u00d7 total / supply`. To leave, you either sell mSOL to a SOL/mSOL liquidity pool now, paying a fee that falls from 3% to 0.3% as the pool fills, or burn it for a ticket that pays full value from the reserve after the next epoch boundary. A permissionless crank (`stake_reserve`) delegates the reserve to validators near the end of each epoch.",
+    "source": [
+      [
+        "programs/marinade-finance/src/state/mod.rs L212-L251 (SOL under control, minus tickets = the value behind mSOL)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/state/mod.rs#L212-L251"
+      ],
+      [
+        "programs/marinade-finance/src/calc.rs L11-L35 (shares_from_value / value_from_shares)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/calc.rs#L11-L35"
+      ],
+      [
+        "programs/marinade-finance/src/instructions/user/deposit.rs L89-L175 (deposit: buy mSOL from the pool first, mint the rest)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/instructions/user/deposit.rs#L89-L175"
+      ],
+      [
+        "programs/marinade-finance/src/instructions/liq_pool/liquid_unstake.rs L60-L140 (instant unstake: fee on liquidity left after you)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/instructions/liq_pool/liquid_unstake.rs#L60-L140"
+      ],
+      [
+        "programs/marinade-finance/src/state/liq_pool.rs L60-L79 (linear_fee: max \u2192 min as the pool fills)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/state/liq_pool.rs#L60-L79"
+      ],
+      [
+        "programs/marinade-finance/src/instructions/liq_pool/add_liquidity.rs L65-L130 (LP = SOL \u00d7 lp_supply / pool value)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/instructions/liq_pool/add_liquidity.rs#L65-L130"
+      ],
+      [
+        "programs/marinade-finance/src/instructions/liq_pool/remove_liquidity.rs L68-L110 (pro-rata SOL + mSOL out)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/instructions/liq_pool/remove_liquidity.rs#L68-L110"
+      ],
+      [
+        "programs/marinade-finance/src/instructions/delayed_unstake/order_unstake.rs L42-L120 (burn mSOL, write a ticket)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/instructions/delayed_unstake/order_unstake.rs#L42-L120"
+      ],
+      [
+        "programs/marinade-finance/src/instructions/delayed_unstake/claim.rs L55-L110 (claim: next epoch + 30 min)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/instructions/delayed_unstake/claim.rs#L55-L110"
+      ],
+      [
+        "programs/marinade-finance/src/instructions/crank/stake_reserve.rs L96-L180 (crank: delegate the reserve)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/instructions/crank/stake_reserve.rs#L96-L180"
+      ],
+      [
+        "programs/marinade-finance/src/lib.rs L20-L26 (solcollege-devnet feature: program id)",
+        "https://github.com/Blockchains/liquid-staking-program/blob/347fc1efbd2cf0ac3b13b1a0d7b7bae8273b8bf4/programs/marinade-finance/src/lib.rs#L20-L26"
+      ]
+    ],
+    "flow": "tests/devnet/marinade.mjs",
+    "log": "tests/devnet/logs/marinade-2026-12-06.jsonl",
+    "browser_flow": "tests/devnet/wallet_click.py (app: marinade)",
+    "browser_log_local": "tests/devnet/logs/ui-clicks-marinade-2026-12-06-local.jsonl",
+    "verified": "2026-12-06",
+    "steps": [
+      [
+        "Deploy marinade_finance.so (802,944 bytes, SBPF v3, sha256 034bdd31\u2026) as an upgradeable program",
+        "452LxtAhuyKuAsEvBqrSQd1X2VUd1fQUmeau2nv7a7UttzF5HbWA8YThupY55NrkQwMpZnGACbUxMydEMckuY1ru"
+      ],
+      [
+        "Create the state, stake list and validator list accounts (program-owned, zeroed)",
+        "2KBmL998Rbj1m93yutqvVRVRuzriK1wEeHgCmWLmEXhB7BY4gJvDZKqu3V5BmN9KQLkbDnj4jBJqp79dcDxpJf6"
+      ],
+      [
+        "Create the mSOL mint (authority PDA 'st_mint'), the LP mint (authority PDA 'liq_mint') and the pool's mSOL leg",
+        "2xbLHT8TwmdcQt2GifhthMYgeVAKLK9ccb2riobHATpPPpNBZbnsWBxZkb1fzPsATRhEo43bo2JMv4Hk88XjANv4"
+      ],
+      [
+        "initialize: 5% rewards fee, liquid-unstake fee 0.3%\u20133% (target 50 SOL), 25% treasury cut, min stake 0.01 SOL",
+        "5sKYmx3iKoqyXKwhNwYtnZCssem11UKqw1gbv36FYNXL85YaUHXNBgMvSHGkAyeNSWXM2jMyitK5u9Wrh2qB7Wmo"
+      ],
+      [
+        "add_validator vgcDar2p\u2026 (score 100) by the validator manager",
+        "58QkSQjDhByEU6h3XLKaNbSYmhqhBbVVHXg6u6MLNFj4XWNjqass2A8u6JwTbWPSk7jwq7HJNnkjE8iT2pZUjKXx"
+      ],
+      [
+        "Admin add_liquidity 1 SOL: seeds the liquid-unstake pool",
+        "2eywH6ARnJGjQP1mqucSwki68wmSUjijt9hjP5DscSe9XwgtfoURMdAjKqRuDUHdg2CZHEZNKD68WGaMVAVwGsen"
+      ],
+      [
+        "Admin deposit 1 SOL \u2192 1 mSOL (SOL waits in the reserve PDA)",
+        "3giQTYKZNoTFQkPPgcd6pcz1AYeMQ1x9HmdhJEnQJ2yp7J4Jsz1RSS7xuKsU5PE9Qkrk1D5gS6c27xhrYZ9yVcWg"
+      ],
+      [
+        "Crank stake_reserve: the reserve is delegated to the validator in a new stake account 4fZeCaDs\u2026",
+        "n3fBNqeaUCS5u5mk5Pf1EiRQwxYTkzaDza5mPANGHcP11nWy5AXz56iaZjvSn7nvASVLjcDzEknyyFjJoatMiQQ"
+      ],
+      [
+        "student-1 deposit 0.5 SOL \u2192 0.5 mSOL (mSOL = SOL \u00d7 supply / total staked)",
+        "325dznhLxGVhd4iZHLinmHYqiBs52tCn2UM1kvHo5Jqp44j424i4sG2QbgwS2y8YYURu5bt6UdPJy5nw6SKcryBK"
+      ],
+      [
+        "student-1 liquid_unstake 0.1 mSOL \u2192 0.097027 SOL now (2.97% fee to the pool and treasury)",
+        "59wyvSXcecRMMfMug8MTgoWzd7gMkfodUP2oKiuukrqVv4d7EVU3J2Ep8wxc3kDuY5q8caMJxd8GFtJk4EANQium"
+      ],
+      [
+        "student-1 add_liquidity 0.2 SOL \u2192 LP tokens",
+        "5zEfC8dRz9Rc5NJCQQQJKb51iExDkCMuTtAxKNrdUnqeDmncFRa7L6dLDm328iE3JehiDnCecwcENhZDvX4kj4eU"
+      ],
+      [
+        "student-1 remove_liquidity half of the LP (SOL + mSOL back)",
+        "5Vp9QYtfg4XZ2rH94uZt3m3Ao8oF6SwrqLqU8vxMVMyTGWGnDZUtd7Eh9cHSWQdSf6xYCyjNUpcj6LDSSq518V9o"
+      ],
+      [
+        "student-1 order_unstake 0.05 mSOL \u2192 delayed-unstake ticket FMeH6Mms\u2026",
+        "3ME6YNr1aKKf6vc4cbYVvhL3sqdsEFw55TfffAsEz3LrNwWHsAHbyT95HXaM6wxN2wcKGaJTNgmEXs4ooTTRhts8"
+      ],
+      [
+        "Admin emergency pause, then resume",
+        "4P1C1EfcD8HB9rW8ApjtmKGhoeAk88WE7sJvtFatq4i1jAqbR4uksPBDqnzGu455V15v94K4QjPyEsAKgBwHrghD"
+      ],
+      [
+        "App (local build), injected test wallet 6qhT3WSH\u2026: stake 0.1 SOL",
+        "3SXhrD6kzEWcWrRutNfdQmnmzD3bfD4YPNGYV8ePtgrT57CrCNuFWzd68DnCcGSEoMsnPrMuSvigAz92Fxwvmg9L"
+      ],
+      [
+        "App (local build), injected test wallet 6qhT3WSH\u2026: unstake 0.02 mSOL now",
+        "QEtK4gs3GyYETajPCyeNaFYr2epN2zh7rr9H7W88xPKtsWHinSoAcH9qfb59TqB4Gci4CKoddcd8ZGfnss6YH2h"
+      ],
+      [
+        "App (local build), injected test wallet 6qhT3WSH\u2026: order a delayed unstake of 0.02 mSOL (ticket)",
+        "sWzGmyWykun3CzLPjkvk9SP5Tob85mUgmvXg5rne65WRCkfVZgswQuAUQFoBS9Vo5JKqaYxJMhA7KABSeAFNcop"
+      ],
+      [
+        "App (local build), injected test wallet 6qhT3WSH\u2026: add 0.05 SOL of liquidity",
+        "3eUsZ5zHVc5s1h8twNFxzgTN58zBZSb7F8cR5beG2SPbeaaJ3RXm1LECo6g7uJFXAtLfrwZhBxN82gV2z97qCC3F"
+      ],
+      [
+        "App (local build), injected test wallet 6qhT3WSH\u2026: remove 50% of the LP",
+        "5nG83Q11te2Vs6PMGN1jhCbMACtJRudoQjPP1zrx53UGHyEW76crJouaavMdnfSV4zUt3RwN1Z6NzAZafWfNJCoJ"
+      ],
+      [
+        "App (local build), injected test wallet 6qhT3WSH\u2026: remove the remaining 100%",
+        "2ig4Xoo9jFL6o7v3zSEoAcoJoSiVYXVJf46AQFRr9yxqALYvdHecBGMvi1qXWarPsyP2RJrLdXW8hbtuNqYgmCD"
+      ]
+    ],
+    "negative": [
+      "claim of a ticket in the epoch it was ordered is rejected on-chain: TicketNotDue 6020, claim.rs L69-L74 (66GLsgRQJQcWBEB2QMCRm994TWPLuZdrdaP5H7P6wsm5Rs3XcawrPfmn89XoQyWU69szug3PdFVMsx6qR3snwYao)",
+      "deposit of 0 lamports is rejected on-chain: DepositAmountIsTooLow 6039... min_deposit check, deposit.rs L92-L96 (2oWsgxDsTAJnFdtAqU2wN7wfX2RjsEHhHmVGLFPg2yNmW9XcjjwfqKiYDguscj6V4q36PE6AdyKCbdZHrJsrR8FJ)",
+      "liquid_unstake of more mSOL than the wallet holds is rejected on-chain (32mhUsSAz7mkdDZg92xdSvu4cqhovrYMUw5bAXLqgHnwKWjo1hQg5dX4TiCBvqBWVAZC9jYJTtnMD7b4xnv9eR7Z)",
+      "config_marinade signed by student-1 instead of the admin is rejected on-chain: InvalidAdminAuthority 6028 (3vEaRD5iasbNTVHueQzhPYpg5nzhyM93sMnT4hCJ5aJqsKk4WvGmZi28xfuXko6A5xhaa8VwzFr7ka6RuWP998nS)",
+      "remove_liquidity of more LP than the wallet holds is rejected on-chain (o4QF8ye2Vd762LkBdv9ScTFZjv6J836yHHhzPstheAGCnaFqPcy285heWEbQfHcFxkP5Fmn19ZETEkaP6uUnK5g)",
+      "deposit while the admin has paused the program is rejected on-chain: ProgramIsPaused 6077, deposit.rs L90 (46bZPSURMiQfseCddu64dzn4uKGDDSarUDtiLEVTBryYYPAx7g3Cixhad6SzmfnrSygYHjLHw9mx83qWmLTn91c7)",
+      "The app refuses a 0 stake, an unstake larger than the wallet's mSOL and a remove with no LP before asking the wallet to sign; a claim pressed before the ticket is due is refused by the program (TicketNotDue) at simulation (client-side guards and the program rejection are in the UI log)"
+    ],
+    "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py marinade) against the app build served locally under /dapps/marinade/: read the pool state (price, staked SOL, unstake liquidity, fee), connected, staked 0.1 SOL, unstaked 0.02 mSOL now, ordered a delayed unstake of 0.02 mSOL and saw the ticket listed with the epoch it can be claimed in, pressed Claim and saw the program refuse it (TicketNotDue), added 0.05 SOL of liquidity (LP, share and worth shown), removed 50% then 100%; a 0 stake, an oversized unstake and a remove with no LP were refused before signing; no horizontal scroll at 320 px.",
+    "limits": "The `update_active` / `update_deactivated` cranks that move the mSOL price as rewards accrue, deactivate_stake, merge_stakes, deposit_stake_account, withdraw_stake_account, partial and emergency unstake, and validator scoring by a bot are in the program but not exercised. The mSOL price is still exactly 1 SOL because no epoch rewards have been booked by `update_active` yet. A ticket needs the epoch after it was ordered plus 30 minutes (two epochs if the stake crank already ran that epoch), so the recorded tickets were not yet claimable at verification time. The upstream TypeScript test suite was not run.",
+    "functional": "full",
+    "functional_evidence": "Program deployed and byte-identical to the build at the pinned commit; state, mSOL and LP mints initialized, one validator added, the liquidity pool seeded and the reserve delegated by the crank; deposit, liquid_unstake, add/remove liquidity, order_unstake and pause/resume landed on devnet from a script, and stake, instant unstake, delayed-unstake ticket and add/remove liquidity from the hosted app; six on-chain rejections recorded."
   }
 ]
