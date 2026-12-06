@@ -180,7 +180,7 @@ def pr_card(k, problem, found, fix_html, test, proof_html, ba=None, title=None):
   repo = k.rsplit('_', 1)[0].replace('_', '/', 1)
   h = f'<article class=scx-pr><h3>{badge(k)}<a href="{E(link)}">{E(repo)} {E(num)}</a>: {E(title or p["title"])}</h3>'
   if p.get('number'): h += f'<p class=scx-src>Opened {E(p["created_at"][:10])} · +{p["additions"]} / −{p["deletions"]} lines in {len(p["files"])} file(s) · status fetched {E(PRS["fetched_at"])}</p>'
-  else: h += f'<p class=scx-src>Branch <a href="{E(p["branch"])}">Blockchains/damm-v2 docs/readme-endpoints</a> @ <code>{E(p["commit"][:7])}</code>, one commit ahead of upstream main. Not opened as a pull request yet.</p>'
+  else: h += f'<p class=scx-src>Branch <a href="{E(p["branch"])}">Blockchains/damm-v2 docs/readme-endpoints</a> @ <code>{E(p["commit"][:7])}</code>, one commit ahead of upstream main. Not opened as a pull request yet: GitHub refuses to create pull requests on this repository from the Blockchains account (CreatePullRequest permission), most recently on 2026-12-06.</p>'
   h += f'<p><b>Problem.</b> {md(problem)}</p><p><b>How we found it.</b> {md(found)}</p><p><b>The fix.</b></p>{fix_html}<p><b>The test.</b> {md(test)}</p><p><b>Devnet proof.</b> {proof_html}</p>'
   if ba: h += f'<div class=scx-ba><div class=scx-before><b>Before</b><br>{ba[0]}</div><div class=scx-after><b>After</b><br>{ba[1]}</div></div>'
   return h + '</article>'
@@ -400,6 +400,11 @@ def squads():
                'On a separate devnet deployment, proposal ' + addr('8v31fBAvDLU99yqMwfnXWxk2eCiFYTBLDM9LN7e3zaYN') + ' was created with a rent payer: ' + sig('5cAEifcepUJyPduHrNDZrQy7c7HM9tK38gdDZ22qJhVVWN4MhofYQdfWo6CLCCv53vSMLZo9wCC8M5wYqMeQoRgC') + '. Rent 1,493,520 lamports came from the rent payer; the creator\'s balance changed by 0.',
                ('<code>Error: Cannot sign with non signer key &lt;rentPayer&gt;</code>', 'rent payer −1,493,520 lamports, creator ±0 ' + sig('5cAEifcepUJyPduHrNDZrQy7c7HM9tK38gdDZ22qJhVVWN4MhofYQdfWo6CLCCv53vSMLZo9wCC8M5wYqMeQoRgC')))
   pr += '<p class=scx-src>The only comment so far is Vercel asking a Squads team member to authorise a preview deploy. No maintainer review yet.</p>'
+  pr += pr_card('Squads-Protocol_v4_209', 'Issue [#174](https://github.com/Squads-Protocol/v4/issues/174): `multisigCreateV2` crashed when `treasury` was `null`, and the workaround suggested in the issue (pass the creator) fails too. The program only accepts the `treasury` stored in `ProgramConfig` (`require_keys_eq!` in multisig_create.rs), even when the creation fee is 0, and neither the SDK nor its README said so.',
+               'We read the issue against the program source, then checked it on our devnet deployment by simulating the same transaction with two different treasury keys.',
+               diff_excerpt('Squads-Protocol_v4_209', 'tests/suites/instructions/multisigCreateV2.ts', 26), 'New test `multisig_create_v2 › error: treasury is not the program config treasury` passes on a local validator with the `--features testing` build (15 passing; the one failure is an existing test whose expected error text changed in newer validators). JSDoc on all three SDK layers and a README example that reads the treasury from `ProgramConfig`.',
+               'Simulation only, no SOL spent, against our devnet program ' + addr(LIVE[sl]['program']) + ': with the creator as `treasury` the program returns `InvalidAccount` (6014) at multisig_create.rs:69; with `ProgramConfig.treasury` the same transaction succeeds.',
+               ('`treasury: creator` → <code>InvalidAccount</code> (6014), with no hint in the SDK why', 'JSDoc and README name the one accepted key, and a test pins the rejection'))
   out = outcomes([
     ('Propose a 0.005 SOL transfer (member A)', 'vault_transaction_create + proposal_create', 'a proposal in Active', S(sl, 'UI (browser, member A)')),
     ('Approve as member A', 'proposal_approve', '1 of 2 approvals', S(sl, 'UI: approve by member A')),
@@ -407,11 +412,11 @@ def squads():
     ('Execute as member B', 'vault_transaction_execute', 'recipient receives exactly 0.005 SOL from the vault', S(sl, 'UI: execute by member B')),
   ], neg_with_sig(sl))
   return section(sl, dict(title='Multisig treasury: proposals, votes and the vault that signs', lede=f'A {th}-of-{n} Squads V4 multisig on our devnet deployment. Its vault PDA holds **{fnum(q["vault_balance"] / 1e9, 3)} SOL** right now and has run {int(q["transaction_index"])} transactions. Using the SDK as a team would exposed a dropped `rentPayer` argument.',
-    kpis=[('members', str(n)), ('threshold', f'{th} of {n}'), ('transactions so far', q['transaction_index']), ('upstream PR', '#208 open')]),
+    kpis=[('members', str(n)), ('threshold', f'{th} of {n}'), ('transactions so far', q['transaction_index']), ('upstream PRs', '2 open')]),
     [('sc-arch', 'Architecture at a glance', fig(arch, 'The multisig account holds members and the threshold; funds live in the vault PDA. Each transaction and its proposal are separate PDAs indexed by a counter.')),
      ('sc-flows', 'Instruction flows', fig(f1, 'Proposal #2 as recorded: with threshold 2, executing after one approval was refused (InvalidProposalStatus). After B\'s approval, member C executed it: any member with Execute permission can.') + fig(c_sm, 'The status enum from proposal.rs, with the paths our recorded proposals actually took.')),
      ('sc-data', 'Live numbers from devnet', f'<p>{snap_note()} Multisig {addr(q["multisig"])}, vault {addr(q["vault"])}.</p>' + fig(c_th, f'Read from the Multisig account: {n} members with permission mask 7 (initiate, vote, execute), threshold {th}. cutoff() = members − threshold + 1, which is why the second rejection on #3 killed it.')),
-     ('sc-prs', 'Engineering record: one pull request', pr),
+     ('sc-prs', 'Engineering record: two pull requests', pr),
      ('sc-outcomes', 'Real outcomes: the transactions you will produce', out),
      ('sc-ship', 'Ship your own PR', ship(SHIP_COMMON + ['Template: [#208](https://github.com/Squads-Protocol/v4/pull/208) is a one-line SDK fix with a failing-then-passing test and a devnet balance check that shows who paid the rent.']))])
 BUILD = {'orca-whirlpools': orca, 'raydium-cpmm': raydium, 'meteora-damm-v2': meteora, 'marinade': marinade, 'squads-v4': squads}

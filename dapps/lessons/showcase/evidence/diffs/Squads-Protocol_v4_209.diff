@@ -1,0 +1,140 @@
+diff --git a/sdk/multisig/README.md b/sdk/multisig/README.md
+index 432c755f..d5b4457c 100644
+--- a/sdk/multisig/README.md
++++ b/sdk/multisig/README.md
+@@ -54,6 +54,38 @@ const [vaultPda] = multisig.getVaultPda({
+ });
+ ```
+ 
++To create a new multisig instead, pass the program treasury from the `ProgramConfig` account.
++The program rejects any other `treasury` key with `InvalidAccount`, even when the creation fee is 0:
++```typescript
++const { ProgramConfig } = multisig.accounts;
++
++const programConfigPda = multisig.getProgramConfigPda({})[0];
++const programConfig = await ProgramConfig.fromAccountAddress(
++    connection,
++    programConfigPda
++);
++
++const createKey = Keypair.generate();
++const [multisigPda] = multisig.getMultisigPda({
++    createKey: createKey.publicKey,
++});
++
++await multisig.rpc.multisigCreateV2({
++    connection,
++    treasury: programConfig.treasury,
++    createKey,
++    creator,
++    multisigPda,
++    configAuthority: null,
++    threshold: 1,
++    members: [
++        { key: creator.publicKey, permissions: multisig.types.Permissions.all() },
++    ],
++    timeLock: 0,
++    rentCollector: null,
++});
++```
++
+ From here, you can create your first vault transaction:
+ ```typescript
+ const transactionIndex = 1n;
+diff --git a/sdk/multisig/src/instructions/multisigCreateV2.ts b/sdk/multisig/src/instructions/multisigCreateV2.ts
+index e9df7346..8f28c043 100644
+--- a/sdk/multisig/src/instructions/multisigCreateV2.ts
++++ b/sdk/multisig/src/instructions/multisigCreateV2.ts
+@@ -19,6 +19,12 @@ export function multisigCreateV2({
+   memo,
+   programId = PROGRAM_ID,
+ }: {
++  /**
++   * The program treasury that receives the multisig creation fee.
++   * Must be the `treasury` stored in the `ProgramConfig` account; the program rejects any other key
++   * with `InvalidAccount`, even when the creation fee is 0. Read it with
++   * `accounts.ProgramConfig.fromAccountAddress(connection, getProgramConfigPda({})[0])`.
++   */
+   treasury: PublicKey;
+   creator: PublicKey;
+   multisigPda: PublicKey;
+diff --git a/sdk/multisig/src/rpc/multisigCreateV2.ts b/sdk/multisig/src/rpc/multisigCreateV2.ts
+index 3f593e4a..27d62593 100644
+--- a/sdk/multisig/src/rpc/multisigCreateV2.ts
++++ b/sdk/multisig/src/rpc/multisigCreateV2.ts
+@@ -26,6 +26,12 @@ export async function multisigCreateV2({
+   programId,
+ }: {
+   connection: Connection;
++  /**
++   * The program treasury that receives the multisig creation fee.
++   * Must be the `treasury` stored in the `ProgramConfig` account; the program rejects any other key
++   * with `InvalidAccount`, even when the creation fee is 0. Read it with
++   * `accounts.ProgramConfig.fromAccountAddress(connection, getProgramConfigPda({})[0])`.
++   */
+   treasury: PublicKey;
+   createKey: Signer;
+   creator: Signer;
+diff --git a/sdk/multisig/src/transactions/multisigCreateV2.ts b/sdk/multisig/src/transactions/multisigCreateV2.ts
+index 407a7da5..1e777524 100644
+--- a/sdk/multisig/src/transactions/multisigCreateV2.ts
++++ b/sdk/multisig/src/transactions/multisigCreateV2.ts
+@@ -24,6 +24,12 @@ export function multisigCreateV2({
+   programId,
+ }: {
+   blockhash: string;
++  /**
++   * The program treasury that receives the multisig creation fee.
++   * Must be the `treasury` stored in the `ProgramConfig` account; the program rejects any other key
++   * with `InvalidAccount`, even when the creation fee is 0. Read it with
++   * `accounts.ProgramConfig.fromAccountAddress(connection, getProgramConfigPda({})[0])`.
++   */
+   treasury: PublicKey;
+   createKey: PublicKey;
+   creator: PublicKey;
+diff --git a/tests/suites/instructions/multisigCreateV2.ts b/tests/suites/instructions/multisigCreateV2.ts
+index 0e098775..9eca6e2b 100644
+--- a/tests/suites/instructions/multisigCreateV2.ts
++++ b/tests/suites/instructions/multisigCreateV2.ts
+@@ -84,6 +84,41 @@ describe("Instructions / multisig_create_v2", () => {
+     );
+   });
+ 
++  it("error: treasury is not the program config treasury", async () => {
++    const creator = await generateFundedKeypair(connection);
++
++    const createKey = Keypair.generate();
++    const [multisigPda] = multisig.getMultisigPda({
++      createKey: createKey.publicKey,
++      programId,
++    });
++
++    await assert.rejects(
++      () =>
++        multisig.rpc.multisigCreateV2({
++          connection,
++          // Any key other than `ProgramConfig.treasury` is rejected, including the creator.
++          treasury: creator.publicKey,
++          creator,
++          multisigPda,
++          configAuthority: null,
++          timeLock: 0,
++          threshold: 1,
++          members: [
++            {
++              key: members.almighty.publicKey,
++              permissions: Permissions.all(),
++            },
++          ],
++          createKey,
++          rentCollector: null,
++          sendOptions: { skipPreflight: true },
++          programId,
++        }),
++      /Invalid account provided/
++    );
++  });
++
+   it("error: missing signature from `createKey`", async () => {
+     const creator = await generateFundedKeypair(connection);
+ 
