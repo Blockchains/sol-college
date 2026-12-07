@@ -643,8 +643,32 @@
     <p>Verified fixes are pushed to the working fork and opened as pull requests to the original project, for the team to accept or decline.</p>
     <p><a href="/releases/">Release notes</a> · <a href="/release.json">release.json</a> · <a href="/curriculum.json">curriculum.json</a></p>
     {{RELEASE_FOOTER}}
+    <p id="sc-visits" class="visits" hidden><span id="sc-visits-n"></span> visits</p>
   </div>
 </footer>
+<script>
+(function () {
+  var box = document.getElementById('sc-visits');
+  var num = document.getElementById('sc-visits-n');
+  if (!box || !num) return;
+  var counted = 'sc-visits-counted';
+  var base = 'https://abacus.jasoncameron.dev/';
+  var key = 'sol.college/homepage';
+  var already = false;
+  try { already = !!sessionStorage.getItem(counted); } catch (e) {}
+  var url = base + (already ? 'get/' : 'hit/') + key;
+  fetch(url).then(function (r) {
+    if (!r.ok) throw new Error('bad');
+    return r.json();
+  }).then(function (d) {
+    var n = d && Number(d.value);
+    if (!isFinite(n) || n < 0) throw new Error('bad');
+    try { sessionStorage.setItem(counted, '1'); } catch (e) {}
+    num.textContent = n.toLocaleString('en-GB');
+    box.hidden = false;
+  }).catch(function () {});
+})();
+</script>
 <script src="/assets/landing-film.js" defer></script>
 <script src="/assets/landing.js" defer></script>
 <script type="module" src="/assets/landing-campus.js"></script>
