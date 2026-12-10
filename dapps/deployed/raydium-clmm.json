@@ -1,0 +1,168 @@
+{
+ "slug": "raydium-clmm",
+ "cluster": "devnet",
+ "program": "raydium_clmm",
+ "idl": "https://github.com/Blockchains/raydium-clmm/blob/6b2da18aa86cf235df4b9b9f632074b4e5e2a6ad/solcollege-devnet/idl.json",
+ "devnet": "5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4",
+ "programs": {
+  "raydium_clmm": "5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4"
+ },
+ "steps": [
+  {
+   "cmd": "cargo-build-sbf --tools-version v1.54 --arch v3 --features solcollege-devnet (Solana CLI 3.1.10, platform-tools v1.54)",
+   "exit": 0,
+   "tail": [
+    "raydium_clmm.so 1276480 bytes sha256 4831423c849e1b0a914097d72477d34b1cdf063b70f7db4815dd8afb29aee85b"
+   ]
+  },
+  {
+   "cmd": "solana program deploy raydium_clmm.so --program-id <raydium-clmm keypair> -u devnet (Solana CLI 4.1.2; 2.2.1 refuses SBPF v3 locally)",
+   "exit": 0,
+   "tail": [
+    "Program Id: 5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4",
+    "Signature: 21DARvStiQmjzULVx48ipqzoLerEctpGgdDb11RTh998dKPjhAjCPmCCAMbRSMVCnAQpmMwTobESGZFpypKpKN6x"
+   ]
+  }
+ ],
+ "accounts": {
+  "amm_config_0": "Ez7io3fPrW4xsfdxyyjY9AEvHTs3VSMm9fHgLxqdjpJR",
+  "pool_sol_scusdc": "4hAFVdJ94CNdSREjn376gCqbvKZ6UR8NGTnc7BsVaN3e",
+  "token_vault_0_wsol": "5TCQb4QuAnMf6yC8KQ3GVG8zMQ13cmKzut59GaPGENHs",
+  "token_vault_1_scusdc": "4As7dcD7FVYeiqVBLBfdzQe9aN9C92qtE291rAYZzL9F",
+  "observation": "gvBvG7Z1t5Ce5HTyfJhhw1L9eEKULs4Ao8qVU4ZW8jk",
+  "tick_array_bitmap_extension": "D6WExsPVne5QEmXMoRsGGeuTRFqFBFPYR11kcEznUBX7",
+  "pool_creator": "81FChLcmgs2ZPHWpWJHBLEM6crtXTd9NCAKux2hvBC68",
+  "seed_position_nft": "4eif1w8qXECmSGjDa83y9rU86Gy3YXTL6fffbdmKkrrA",
+  "scusdc_mint": "8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb",
+  "program_data": "C735XkMuu8vf8Ky4EFVtnuV2eynrGd9SDMbnzx73nsJd",
+  "upgrade_authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+ },
+ "sigs": [
+  {
+   "label": "Deploy raydium_clmm.so (1,276,480 bytes, SBPF v3, sha256 4831423c…) as an upgradeable program",
+   "sig": "21DARvStiQmjzULVx48ipqzoLerEctpGgdDb11RTh998dKPjhAjCPmCCAMbRSMVCnAQpmMwTobESGZFpypKpKN6x"
+  },
+  {
+   "label": "create_amm_config index 0 by the admin: tick spacing 60, trade fee 0.25%, 12% of it to the protocol and 4% to the fund (config Ez7io3fP…)",
+   "sig": "3r3W7ciPR9j2VCd1kNP9xFwPm6hc9AKP5N1EzSYqS4AReUJGCzypdqs4waQ9YnCDqFi9V1zQ9sEpi8vzbQsNsjTS"
+  },
+  {
+   "label": "Fund the pool-creator identity 81FChLcm…: 10.6 SOL + 5,000 scUSDC",
+   "sig": "7R7T5edwPW2QzacrzvZdt11REyZCWCttMBRHnb1u8cpXjxz1JPNhdq5iKscLm1iSKcPyMubowTcuU7J8PnMmrke"
+  },
+  {
+   "label": "create_pool: SOL/scUSDC pool 4hAFVdJ9… at 150 scUSDC per SOL (sqrt_price_x64 7144393258922745604, tick −18,973), with its vaults, observation account and tick-array bitmap extension",
+   "sig": "5E2KMFM9M68bS1kyvGEesnHcTyTpG3GANH3zhRv6zvsxfBerFBwgnUggoiXCrH7geeAKcRnVSxVnvb6EW1EDgJYa"
+  },
+  {
+   "label": "pool-creator wraps 10 SOL",
+   "sig": "5X8AFFvp19xW12HWcY91cHSuZ8ypVQ5D5boc9qLQjuiVNaarnB3g6R5xbGFHxHSb2qodGKSwLa64ZiW6AFu7tNre"
+  },
+  {
+   "label": "pool-creator open_position_with_token22_nft: seed position over ticks −24,060..−14,160 (90.19–242.70 scUSDC per SOL), exactly 10 SOL base + 1,575.494037 scUSDC computed by the program",
+   "sig": "2zomaJTXxQG98B1ZKzVKdqjTn9Z8PWDr2W9HCCJESyzaUht1P2hYqjTK8pGZLbxg5MrAjZDbepswi8E3mfsdVqXS"
+  },
+  {
+   "label": "Fund practice identity student-1 (2.5 SOL + 500 scUSDC) and wrap 1.5 SOL",
+   "sig": "3H4m3dQtH8pT12b2xnKXVPJ3Nw1B3Adag9NN9WC3Vmsi1n2xC8Qe7a3z7MDSFstHxcX3LcEhDUNT1Py3BM8hJWsK"
+  },
+  {
+   "label": "student-1 opens a narrow position, ticks −19,860..−18,060 (≈±9%): exactly 0.5 SOL + 73.046256 scUSDC, liquidity 4,343,774,196 against the seed position's 18,111,564,757 for 10 SOL",
+   "sig": "3TZGoiG6KuR17QiJe4BmXB88K5bvynxGVinKs1ZhdjbuF57RZNcYCdMx9MjMk2LeknNnpSiDpbEnoTjr5No9CAGj"
+  },
+  {
+   "label": "student-1 swap_v2 exact-in 0.2 SOL → 29.822384 scUSDC (received = simulated quote exactly)",
+   "sig": "AP6hkRCXCKjcVVf9AUiwxb8ryPxMerMW8TqKvnMuiLoF5zWPGSGX31WXWu1W1zWj5w7jSaxELRquJZH3fzjvmyg"
+  },
+  {
+   "label": "student-1 swap_v2 exact-out: exactly 0.1 SOL out for 14.960356 scUSDC (= simulated cost)",
+   "sig": "4DT5z4bGaaoKRoES9NTgQpFn6L3p6XRyw1koShiDu4Sxmsp8MERxSdSb48P2muRV5NsrTLM8vwYJo5HLT4GesMXp"
+  },
+  {
+   "label": "student-1 increase_liquidity_v2: +0.2 SOL base at the pool ratio",
+   "sig": "5mQ9MJoEy3Rfare1nT2sp3bmjdrp5CDYuy3w4fkeLcHHdpYC3XpM7VVeALgANDAYMNP5dLrnW3YhTQZTFXHnmjby"
+  },
+  {
+   "label": "student-1 decrease_liquidity_v2 with liquidity 0: collects 0.000081245 SOL + 0.006077 scUSDC of swap fees",
+   "sig": "2wNXcha4dA9QMt78URi26ea9DJm5SkyZXV5DyHcs3KRzhuFXnHWqjfVirRpHGPwYidcb7EzLdGZ8Jk5qa9egS7KV"
+  },
+  {
+   "label": "student-1 decrease_liquidity_v2: removes half (3,008,439,135 of 6,016,878,270 liquidity)",
+   "sig": "4KAG89EGJFQU9vfNnEsL9HQxZDG9svKRy4vrv5pVKdnAkqmCVmVPjpvYH2HkiY1TCZisUu1TyeMnXedJR2piNqkS"
+  },
+  {
+   "label": "student-1 open_limit_order: sell 0.3 SOL on tick −18,900 (151.086 scUSDC per SOL) while the pool sits at tick −19,007",
+   "sig": "3FaLUwG9U7wzmwuVCnfjfwBhh7Xh8oEscGcDJVza6HjTk2WJ2UDK2u93nT7YqeLC4pjBsGNDHkALYtj2zYAoSd6u"
+  },
+  {
+   "label": "trader-1 swap_v2 buys SOL with sqrt_price_limit at tick −18,870: 101.47508 scUSDC in, 0.671375058 SOL out, the price crosses the order's tick",
+   "sig": "5ehVs1mavzC4FfUqpZzDZJH3urme6PV5hPA3GpJ9uGXk5UcdGdSQPH4FJCFHuLiyc3FLUyHteGW9EY4dB8SWSgBi"
+  },
+  {
+   "label": "student-1 settle_limit_order: receives 45.325825 scUSDC for the 0.3 SOL, exactly 151.0861 per SOL (the tick's price, no fee)",
+   "sig": "2x8NiGPnkhmDvS4h6pnfePUKZ7cwZvKBwGXLYVRFoqMbxuKZrt43NrmoUHa9EziSQkXnqXXFcCizabNw3XJERTtW"
+  },
+  {
+   "label": "student-1 close_limit_order: rent back to the owner",
+   "sig": "3Wp1MGHgGxuSH1iB7f9Mzk9yyKTurcYp8PncogpYVrmsQby6QQKiWNmkBZebme6QTvnintv11uV493mkdcfufatc"
+  },
+  {
+   "label": "student-1 decrease_liquidity_v2: removes the remaining 3,008,439,135 liquidity",
+   "sig": "2XDufjfzeRjQeXvJSeCXSabzMXEHBf7y2SHKkUAA3uFU553GfB2Ev6aX9nrogy8kBwCZ8qUePEp2tY3AHRULzMFJ"
+  },
+  {
+   "label": "student-1 close_position: burns the Token-2022 position NFT and returns the rent",
+   "sig": "2rQ67zhgffy5QuABUXUze3ifUrVc2fi1A9mdnnBhxB2oWm5hWApbypXk64sw2Yy3Sb83XRjKgMgoThK5i1CFrydH"
+  },
+  {
+   "label": "collect_protocol_fee by the admin: 60,000 lamports + 0.034929 scUSDC, the 12% protocol share of the run's swap fees",
+   "sig": "3N2M7GU5qxSexvEKK3Mkodb6Firkkd5a1kVSF172hdFg4xcVsWN4kJEUnsWLfMHt9y9rhj9RRCm7dEhCTeJAvuEN"
+  },
+  {
+   "label": "Hosted-app build served locally, injected test wallet 9GVdMdty…, 320 px: swap 0.05 SOL → 7.527299 scUSDC (simulated quote)",
+   "sig": "4f94NtYQCFNPtHSsRuhyxZXk7qL7J4rUL8x7aJcAhoc3bcBaU29zqhs9D4zVXwraYxsvVKFFaEoRAYvgcvBuNmry"
+  },
+  {
+   "label": "Same app: swap 2 scUSDC → 0.01322903 SOL",
+   "sig": "2sfeQrxgHo8JskeU3Pm54dXXSukfnWvojE49R26DGxaaGT1dpFLjWncWnyeHSV9j9hJo8Brxvt2jtFQcLodZZMpR"
+  },
+  {
+   "label": "Same app: open a ±10% position (ticks −19,980..−17,940) with 0.02 SOL + 3.283 scUSDC; a new Token-2022 position NFT co-signs",
+   "sig": "5fp7G5u3YdUsVqRC66ts6C3HaQojF5q2P1B5wVh1X9zbU8uWC7KrqTgRsoY2X1fq3Gc4x1CPJkpTD2CWQSPqVCot"
+  },
+  {
+   "label": "Same app: swap 0.1 SOL so the position earns fees",
+   "sig": "4L9wnQjWnvHheZtGam3ELL2Y4YEZYaDcytxDsdoUCaS19edqVrDXnUuBYX3ursGgevLTCUBQM1y5BXnUeuRD9EfS"
+  },
+  {
+   "label": "Same app: swap 10 scUSDC back",
+   "sig": "3VVr7RM8q4U2CtnXYGrSky4cxXXLCDoPudrcj3fim6m6Aah59HDRD3kTkNEukA7n1ykGkVq8sXt8LFkFhsUvWkfn"
+  },
+  {
+   "label": "Same app: collect 0.000001874 SOL + 0.000187 scUSDC of fees (the amount the simulation previewed)",
+   "sig": "2GpAUon8vqj7cUxGjgJVBoWHfobT7cKffDTYQgLoaZHhnihpthjziLRpmzv72ZKejwjeBFNqrpXvyWY6j9KoQYzF"
+  },
+  {
+   "label": "Same app: remove 50% of the position",
+   "sig": "5PbPGEpLhvm4akLEubPK5cAv4d5ZVwU7ULnhYb8p2cjKH7cH8VeyQKfYQG2326LuwjfUx3fcHr6ifastFE8VAzUX"
+  },
+  {
+   "label": "Same app: limit order selling 0.02 SOL on tick −18,900 (151.0861 scUSDC per SOL)",
+   "sig": "2BB6KD9PQCgEi8bHGLJFSRPhgDmUmTqMVzcqxW9KJx14R6cLqEZGW3jVbAUFvECLbBtCaHSXjYMLYhgprQzkg3KB"
+  },
+  {
+   "label": "trader-1 (script) swaps up to tick −18,870 and crosses the UI tester's order on tick −18,900",
+   "sig": "3B6UoBdkUdUnvExsMpSq7LWRFTtE384vW6Vbsj9DWVJu1VpVt4ozQidgEFv3EUD517aQ7VJrdzki49Tc1wtyR8VK"
+  },
+  {
+   "label": "Same app, after a script swap crossed the tick: withdraw 3.021721 scUSDC and close the order in one transaction",
+   "sig": "2obFQAEXW9EMoT554JmW8C8ZcRcsnEHe1hxShtcYf5NrZjAVEBieCthnwQSyyXz2ur5GbmUiPYkd71eEcLLsZd45"
+  },
+  {
+   "label": "Same app: remove all liquidity, burn the position NFT and close the position",
+   "sig": "r1ryjfDjDsetn8TfB7R1MhHaFNyzRfNiH9EQsrq3sR6fJXxbq55kHmGaRVBisdLZ3MLiwBJy4mPHLTV6wrMaGbt"
+  }
+ ],
+ "verified": "2026-12-10",
+ "mainnet": null
+}

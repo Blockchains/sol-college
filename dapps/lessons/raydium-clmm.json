@@ -1,0 +1,479 @@
+{
+ "title": "Raydium CLMM: concentrated liquidity and on-chain limit orders on Devnet",
+ "summary": "Deploy Raydium's concentrated liquidity AMM to Devnet, create a fee tier and a SOL/scUSDC pool, and seed it with a ranged position. Then, from a browser app built on the program's IDL, swap, open your own range as a position NFT, collect its fees, and place a limit order that fills when the price crosses its tick.",
+ "what": "Raydium CLMM (`raydium-clmm`) is Raydium's concentrated liquidity market maker, the most-starred Solana AMM program after Orca Whirlpools. Each liquidity provider picks a **price range**. Liquidity only trades, and only earns fees, while the price is inside that range, so the same SOL buys much more depth near the market price. The program stores the price as a **Q64.64 sqrt price** on a grid of **ticks** (tick i = price 1.0001^i). Ticks live in **tick-array** accounts of 60 ticks. Its newest feature is **limit orders**: a one-sided amount resting on a single tick that fills, at exactly that tick's price, when a swap crosses it.\n\nSol.College deployed its own copy of the program to Devnet (program `5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4`). The admin created AMM config 0: tick spacing 60, a 0.25% trade fee, and 12% of the fee to the protocol and 4% to the fund. A different wallet created a **SOL/scUSDC pool** at 150 scUSDC per SOL and seeded it with a position of **10 Devnet SOL** and 1,575.49 scUSDC between about 90 and 243 scUSDC per SOL. scUSDC is the same practice stablecoin as in the [Raydium CPMM](/explore/raydium-cpmm/), [Meteora DAMM v2](/explore/meteora-damm-v2/) and [Orca Whirlpools](/explore/orca-whirlpools/) lessons, so you can compare all four AMMs on one pair.",
+ "app_note": "This is a static Vite + TypeScript app in the fork (`solcollege-devnet/app`). Raydium's SDK builds instructions only for Raydium's own program ids, so the app builds every instruction from this deployment's IDL with **@coral-xyz/anchor 0.32.1**. It does not use an off-chain maths library at all. Every quote, fee preview and limit-order preview comes from `simulateTransaction` on the exact instructions it is about to send, reading your token balances from the simulated result. The program is upstream code with one off-by-default Cargo feature, `solcollege-devnet`, that swaps in this deployment's program id and makes the Sol.College deployer the admin. Devnet now rejects new SBPF v0–v2 programs (SIMD-0500), so it is built with `--arch v3`.",
+ "try_steps": [
+  {
+   "do": "Get about 0.3 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; faucet.solana.com). Open [the app](/dapps/raydium-clmm/).",
+   "see": "The **SOL / scUSDC pool** card shows a price of about 151.5 scUSDC per SOL, the current tick (about −18,870), the active liquidity (18,111,564,757 from the seed position), what the two vaults hold, and `0.25% · 60`."
+  },
+  {
+   "do": "Press **Connect Wallet** and pick your wallet.",
+   "see": "Your SOL and scUSDC balances appear, then four cards: Swap, Open a concentrated position, Your positions and Limit order."
+  },
+  {
+   "do": "Swap: leave **SOL → scUSDC** selected and type `0.05`.",
+   "see": "After a moment the quote reads about 7.5 scUSDC. That is a simulation of your exact swap, so the amount you receive matches it. Press **Swap (1% max slippage)**, sign, and the status line says confirmed and links to the transaction."
+  },
+  {
+   "do": "Open a position: type `0.02` SOL and a range of `10`.",
+   "see": "The app shows the ticks it will use, rounded outward to multiples of 60 (for example −19,980 to −17,940, about 135.6 to 166.3 scUSDC per SOL), and the scUSDC the range needs (about 3.3). Press **Open position**."
+  },
+  {
+   "do": "Look at **Your positions**, then swap a couple of times in each direction.",
+   "see": "Your NFT, its range, **in range, earning**, its liquidity (about 160 million for 0.02 SOL, a fraction of what the same SOL would give over the seed's wide range) and what it holds. **Unclaimed fees** grows with each swap."
+  },
+  {
+   "do": "Press **Collect fees**, then **Remove 50%**.",
+   "see": "The fees arrive and the preview goes back to 0. Then the position's liquidity halves."
+  },
+  {
+   "do": "Limit order: type `0.02` SOL and a price just above the current one.",
+   "see": "The app snaps the price up to the next multiple-of-60 tick and shows the exact price it will sell at. After you place the order, it appears with **waiting for the price** and a withdraw preview of `0 scUSDC + 0.02 SOL`."
+  },
+  {
+   "do": "Swap scUSDC → SOL until the pool price passes your order's price (or wait for someone else to), then reload.",
+   "see": "The order reads **price crossed: filled**, and the preview shows scUSDC = 0.02 × the tick price. **Withdraw & close order** pays it out and returns the order account's rent. Finally press **Remove all & close** on your position."
+  }
+ ],
+ "diagram": "program  5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4  (upgrade authority = Sol.College admin BP1uw…)\n\nAmmConfig PDA [\"amm_config\", 0u16 BE]   Ez7io3fP…   tick_spacing 60, trade_fee 2500/1e6, protocol 12%, fund 4%\n  └─ PoolState PDA [\"pool\", config, mint0, mint1]   4hAFVdJ9…   mint0 = WSOL, mint1 = scUSDC (mint0 < mint1 bytewise)\n        token_vault_0 PDA [\"pool_vault\", pool, WSOL]     5TCQb4Qu…\n        token_vault_1 PDA [\"pool_vault\", pool, scUSDC]   4As7dcD7…\n        ObservationState PDA [\"observation\", pool]        gvBvG7Z1…\n        TickArrayBitmapExtension PDA [\"pool_tick_array_bitmap_extension\", pool]   D6WExsPV…\n        TickArrayState PDA [\"tick_array\", pool, start_tick i32 BE]   60 ticks × spacing 60 = 3,600 ticks per array\n        PersonalPositionState PDA [\"position\", nft_mint]  ◀── controlled by whoever holds the Token-2022 position NFT\n        LimitOrderState PDA [owner, nonce_pda, order_nonce u64 BE]   nonce_pda = [owner, nonce_index u8]\n\nprice(tick) = 1.0001^tick × 10^(9−6)          tick −18,973 ≈ 150 scUSDC/SOL\nswap:   walks ticks inside the current tick array, crossing initialized ticks (liquidity ± ΔL, limit orders fill), then moves to the next array passed in remaining_accounts\nopen:   base amount + [tick_lower, tick_upper] → liquidity L → the other token's amount, rounded up\nfees:   fee_growth_global += fee / L_active; a position's fees = L × (growth inside its range − its checkpoint)\norder:  tick.orders_amount += amount; a crossing swap converts it at price(tick); settle pays amount × price(tick)",
+ "accounts": [
+  [
+   "AmmConfig",
+   "`[\"amm_config\", index u16 big-endian]` → `Ez7io3fP…`",
+   "Fee tier: tick spacing, trade fee rate and the protocol and fund shares of it. Only the admin can create one."
+  ],
+  [
+   "PoolState",
+   "`[\"pool\", amm_config, mint0, mint1]` → `4hAFVdJ9…`",
+   "Sqrt price, current tick, active liquidity, fee-growth accumulators, protocol and fund fees owed, a 1,024-bit bitmap of initialized tick arrays, and reward slots"
+  ],
+  [
+   "Token vaults",
+   "`[\"pool_vault\", pool, mint]` → `5TCQb4Qu…`, `4As7dcD7…`",
+   "The pool's two token accounts. The pool PDA itself is their authority."
+  ],
+  [
+   "TickArrayState",
+   "`[\"tick_array\", pool, start_tick_index i32 big-endian]`",
+   "60 ticks. For each one: net liquidity change, fee growth outside, and limit-order amounts and phase. It is created on first use by a position or an order."
+  ],
+  [
+   "Bitmap extension",
+   "`[\"pool_tick_array_bitmap_extension\", pool]` → `D6WExsPV…`",
+   "Tracks initialized tick arrays beyond the pool's built-in bitmap. Swaps pass it as the first remaining account."
+  ],
+  [
+   "PersonalPositionState",
+   "`[\"position\", nft_mint]`",
+   "Ticks, liquidity, fee checkpoints, fees owed and rewards. Whoever holds the Token-2022 NFT controls it."
+  ],
+  [
+   "LimitOrderState",
+   "`[owner, limit_order_nonce, order_nonce]`",
+   "Owner, tick, direction, total amount, the tick's order phase when it was opened, and what has been filled and settled"
+  ]
+ ],
+ "instructions": [
+  {
+   "name": "`create_amm_config` and `create_pool`: a fee tier, then a price",
+   "refs": [
+    {
+     "path": "programs/amm/src/instructions/admin/create_amm_config.rs",
+     "a": 1,
+     "b": 68,
+     "note": "admin-only config"
+    },
+    {
+     "path": "programs/amm/src/instructions/create_pool.rs",
+     "a": 123,
+     "b": 219,
+     "note": "create_pool"
+    }
+   ],
+   "steps": [
+    "`create_amm_config(index, tick_spacing, trade_fee_rate, protocol_fee_rate, fund_fee_rate)` is gated by `address = crate::admin::ID`. Under `solcollege-devnet` that is the Sol.College deployer, which is why student-1's attempt failed with NotApproved 6000.",
+    "`create_pool(sqrt_price_x64, open_time)` is permissionless. The mints must be passed sorted by bytes. Here sqrt_price_x64 = √(150 × 10⁶ / 10⁹) × 2⁶⁴ = 7,144,393,258,922,745,604, which is tick −18,973.",
+    "The pool starts with zero liquidity. Nothing can trade until a position covers the current tick."
+   ]
+  },
+  {
+   "name": "`open_position_with_token22_nft`: liquidity in a range",
+   "refs": [
+    {
+     "path": "programs/amm/src/instructions/open_position.rs",
+     "a": 205,
+     "b": 600,
+     "note": "open_position + add_liquidity"
+    },
+    {
+     "path": "programs/amm/src/libraries/liquidity_math.rs",
+     "a": 114,
+     "b": 168,
+     "note": "liquidity from one token amount"
+    }
+   ],
+   "steps": [
+    "You pass `tick_lower` and `tick_upper` (multiples of the tick spacing), the start indexes of their tick arrays, and either a liquidity or, with `base_flag`, an exact amount of one token. The program computes the other token, rounded up, and fails if it exceeds your maximum.",
+    "The seed position put 10 SOL over a ±45% range and got liquidity 18,111,564,757. student-1's 0.5 SOL over about ±9% got 4,343,774,196, so a twentieth of the SOL gave a quarter of the liquidity, because the range is narrower.",
+    "A fresh keypair is the position NFT mint and signs the transaction. The NFT is minted to your associated Token-2022 account."
+   ]
+  },
+  {
+   "name": "`swap_v2`: walking ticks and tick arrays",
+   "refs": [
+    {
+     "path": "programs/amm/src/instructions/swap.rs",
+     "a": 501,
+     "b": 620,
+     "note": "swap_internal"
+    },
+    {
+     "path": "programs/amm/src/instructions/swap_v2.rs",
+     "a": 349,
+     "b": 378,
+     "note": "threshold check"
+    }
+   ],
+   "steps": [
+    "`swap_v2(amount, other_amount_threshold, sqrt_price_limit_x64, is_base_input)` handles exact-in (`true`) and exact-out (`false`). The threshold is your minimum out or maximum in. Missing it fails with TooLittleOutputReceived 6018.",
+    "Within one tick the maths is x·y=k on virtual reserves of the active liquidity. At an initialized tick, liquidity changes by that tick's `liquidity_net`, and any limit orders on it fill.",
+    "The tick arrays the swap will touch come in `remaining_accounts`, after the bitmap extension, in swap direction. A missing one fails with NotEnoughTickArrayAccount. The lab's own first attempt at the UI order hit this when it forgot an array that the app's position had created.",
+    "A `sqrt_price_limit_x64` stops the swap at a price. The input it does not need stays with you. trader-1 used this to stop just past the order's tick."
+   ]
+  },
+  {
+   "name": "Fees: `decrease_liquidity_v2` with zero liquidity",
+   "refs": [
+    {
+     "path": "programs/amm/src/instructions/decrease_liquidity.rs",
+     "a": 113,
+     "b": 280,
+     "note": "decrease_liquidity"
+    },
+    {
+     "path": "programs/amm/src/instructions/close_position.rs",
+     "a": 54,
+     "b": 100,
+     "note": "close_position"
+    }
+   ],
+   "steps": [
+    "Fee growth is tracked globally and outside every initialized tick, so a position's earnings are L × (growth inside its range − its checkpoint). Liquidity that is out of range earns nothing.",
+    "There is no separate claim instruction. `decrease_liquidity_v2(0, 0, 0)` updates the checkpoint and pays the fees owed. student-1 collected 0.000081245 SOL + 0.006077 scUSDC this way.",
+    "`close_position` needs zero liquidity, zero fees owed and zero rewards owed. Otherwise it fails with ClosePositionErr 6003. Then it burns the NFT and returns the rent."
+   ]
+  },
+  {
+   "name": "Limit orders: `open_limit_order`, `settle_limit_order`, `decrease_limit_order`, `close_limit_order`",
+   "refs": [
+    {
+     "path": "programs/amm/src/instructions/limit_order/open_limit_order.rs",
+     "a": 118,
+     "b": 291,
+     "note": "open"
+    },
+    {
+     "path": "programs/amm/src/states/limit_order.rs",
+     "a": 73,
+     "b": 230,
+     "note": "fill and settle accounting"
+    },
+    {
+     "path": "programs/amm/src/states/tick_array.rs",
+     "a": 364,
+     "b": 420,
+     "note": "cross: orders fill at the tick price"
+    }
+   ],
+   "steps": [
+    "A zero-for-one order (sell token 0, here SOL) must sit strictly above the current tick, and a one-for-zero order strictly below. The amount is added to that tick's `orders_amount`, and the order records the tick's current order phase.",
+    "When a swap crosses the tick, the resting amount converts at exactly price(tick), with no swap fee. The order account is not touched: `settle_limit_order` later computes the output from the phase. student-1's 0.3 SOL on tick −18,900 paid 45.325825 scUSDC, which is 151.0861 per SOL.",
+    "`decrease_limit_order(amount, min)` settles what has filled and returns up to `amount` of what has not. `close_limit_order` only works when nothing is left unfilled. The app sends decrease(u64::MAX) and close in one transaction."
+   ]
+  }
+ ],
+ "innovation": {
+  "title": "one tick grid for ranged liquidity and for limit orders",
+  "text": "Concentrated liquidity makes liquidity a function of price: each position is a step function that switches on between its two ticks. The pool only keeps the sum, the active liquidity L, and corrects it at every initialized tick it crosses. Raydium reuses that same tick grid for limit orders. A sell order is liquidity that exists at exactly one price and is consumed in one direction. Crossing its tick converts it all, at the tick's price, with no fee and no keeper. Every order on a tick shares a phase counter, so settlement can be done later by each owner without the swap touching their accounts.",
+  "refs": [
+   {
+    "path": "programs/amm/src/states/tick_array.rs",
+    "a": 364,
+    "b": 420,
+    "note": "cross"
+   }
+  ],
+  "more": [
+   "The fee is taken from the swap input, as in Raydium CPMM. Meteora DAMM v2 in both-token mode takes it from the output.",
+   "Because the pool's active liquidity only covers ranges containing the current price, the same pool can be deep near the market and empty far from it. The seed position's range ends at about 90 and 243 scUSDC per SOL, and beyond that a swap would find no liquidity."
+  ]
+ },
+ "frontend": [
+  {
+   "title": "Quotes by simulation",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 81,
+     "b": 88,
+     "note": "simulate"
+    },
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 114,
+     "b": 130,
+     "note": "quote"
+    }
+   ],
+   "steps": [
+    "The app builds the real instructions, compiles a v0 message with a placeholder blockhash, and calls `simulateTransaction` with `sigVerify: false`, `replaceRecentBlockhash: true` and `accounts` set to your token accounts.",
+    "It decodes the post-simulation token amounts (bytes 64–72 of each account), so the quote is exactly what the program would pay right now, tick crossings included.",
+    "The same trick previews a position's unclaimed fees (decrease 0) and what withdrawing a limit order would pay."
+   ]
+  },
+  {
+   "title": "Tick arrays and positions from chain",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 54,
+     "b": 79,
+     "note": "loadPool / loadWallet"
+    },
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 93,
+     "b": 101,
+     "note": "swapIx"
+    }
+   ],
+   "steps": [
+    "`program.account.tickArrayState.all([{ memcmp: { offset: 8, bytes: pool } }])` lists the pool's tick arrays. The app keeps those with `initialized_tick_count > 0` and passes them in swap direction.",
+    "Positions are your Token-2022 accounts holding exactly 1 token, whose `[\"position\", mint]` PDA has this pool's id. Orders are `limitOrderState.all` filtered on your key at offset 40."
+   ]
+  }
+ ],
+ "exercises": [
+  {
+   "title": "Price ↔ tick by hand",
+   "steps": [
+    "Compute log(150 × 10⁶ / 10⁹) / log(1.0001), floor it, then compute 1.0001^−18,900 × 1000."
+   ],
+   "expect": "−18,973 (the pool's opening tick), and 151.0861, the exact price student-1's limit order paid per SOL.",
+   "hint": "Token 0 is SOL with 9 decimals, and token 1 is scUSDC with 6.",
+   "approach": "Raw price is token-1 base units per token-0 base unit."
+  },
+  {
+   "title": "Derive a tick-array address",
+   "steps": [
+    "With `@solana/web3.js`, derive `[Buffer.from('tick_array'), pool, startBE]` for start −21,600 under program `5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4` with pool `4hAFVdJ94CNdSREjn376gCqbvKZ6UR8NGTnc7BsVaN3e`, where startBE is the i32 written big-endian."
+   ],
+   "expect": "An account that exists on Devnet and holds the current tick (−21,600 ≤ tick < −18,000).",
+   "hint": "Array start = floor(tick / (60 × 60)) × 3,600.",
+   "approach": "Compare it with the remaining accounts of any recorded swap under Proof."
+  },
+  {
+   "title": "Range vs depth",
+   "steps": [
+    "Open two positions in the app with the same 0.02 SOL, one at ±5% and one at ±40%, and compare their Liquidity."
+   ],
+   "expect": "The ±5% position shows several times the liquidity of the ±40% one, and earns proportionally more of each in-range swap's fee.",
+   "hint": "L = amount0 × √P × √Pb / (√Pb − √P).",
+   "approach": "Read both positions' liquidity under Your positions."
+  },
+  {
+   "title": "Read a rejection back to the code",
+   "steps": [
+    "Open the recorded ClosePositionErr transaction under Proof and find the line in close_position.rs."
+   ],
+   "expect": "Line 65: the position still had liquidity (or fees owed), so closing was refused.",
+   "hint": "The error log names the file and line.",
+   "approach": "Compare it with the app's Remove all & close, which sends decrease(all) before close_position."
+  }
+ ],
+ "not_covered": "Covered end to end here: deploy, an admin fee tier, a permissionless pool, exact-in and exact-out swaps with price limits, ranged positions as Token-2022 NFTs, increase, decrease, fee collection, close, limit orders (open, fill by crossing, settle, withdraw, close), the protocol-fee collection, and three on-chain rejections. Not covered: rewards, the dynamic-fee config, customizable pools, Token-2022 pool mints and support-mint badges, legacy Metaplex position NFTs, the swap router, increase_limit_order, and operation-account administration.",
+ "path_order": 22,
+ "path_stage": 3,
+ "difficulty": "Advanced",
+ "time": "100 min",
+ "objectives": [
+  "Convert between price, sqrt_price_x64 and ticks, and derive the config, pool, vault, tick-array, position and limit-order PDAs of a CLMM pool.",
+  "Explain why a narrower range gives more liquidity for the same deposit, and when a position stops earning.",
+  "Quote a swap by simulating the exact transaction, and pass the tick arrays it needs in the right order.",
+  "Place a limit order, explain how a crossing swap fills it at the tick price, and settle and close it.",
+  "Read three rejected transactions back to the program code that refused them."
+ ],
+ "prereqs": [
+  "Phantom on Devnet with about 0.3 practice SOL.",
+  "Comfort with SPL tokens, Token-2022, associated token accounts and PDAs (Stage 1–2 of the [learning path](/lessons/path/)).",
+  "Recommended: the [Raydium CPMM](/explore/raydium-cpmm/) lesson, which uses the same pair with a constant-product curve."
+ ],
+ "concepts": [
+  "pda",
+  "seeds",
+  "ata",
+  "token-2022",
+  "nft",
+  "amm",
+  "clmm",
+  "ticks",
+  "tick-arrays",
+  "liquidity",
+  "sqrt-price",
+  "q64",
+  "fees",
+  "slippage",
+  "limit-orders",
+  "simulate-transaction",
+  "anchor-idl",
+  "wallet-standard"
+ ],
+ "build": {
+  "dir": "programs/amm",
+  "anchor": "1.0.2",
+  "test": "cargo test (200 tests pass without features; 20 hard-code the mainnet program id and fail under solcollege-devnet)",
+  "note": "anchor-lang 1.0.2. Built with cargo-build-sbf from Solana CLI 3.1.10 with platform-tools v1.54 for SBPF v3, because Devnet rejects new v0–v2 programs. Deployed with Solana CLI 4.1.2. The IDL comes from scripts/idl-build.sh, the same print test `anchor idl build` runs, without letting Anchor.toml [toolchain] switch the machine's Solana release.",
+  "ran": "Program build, IDL build, Rust unit tests, devnet deploy, scripts/bootstrap.mjs (bootstrap, student, limit, negative, close, fees), simulated-quote parity on every swap, and the browser click-through at 320 px."
+ },
+ "functional": "full",
+ "content_version": "2026-12-10.1",
+ "content_review": "2026-12-10",
+ "content_owner": "Sol.College curriculum",
+ "student_outcome": "Trade on, and hold a concentrated liquidity position in, a real Raydium CLMM pool on Devnet from a browser wallet, and fill a limit order on chain. Then explain how ranges set liquidity, how a position's fees are measured, and how a crossing swap fills an order at its tick price.",
+ "delivery": "Browser practice + IDL/Anchor code reading + evidence inspection + optional local build and redeploy",
+ "track": "application-lab",
+ "assessment": {
+  "purpose": "Determine whether the student understands ticks and sqrt prices, ranged liquidity, fee accounting, tick-array plumbing and limit-order settlement.",
+  "criteria": [
+   {
+    "id": "c1",
+    "title": "Converts price and ticks",
+    "question": "Which tick is 150 scUSDC per SOL in this pool, and what price does tick −18,900 sell at?",
+    "not_yet": "Uses 150 directly as the raw price.",
+    "support": "Correct once reminded of the 10^(9−6) decimals factor.",
+    "independent": "−18,973 and 151.0861, with the base-unit reasoning.",
+    "misconception": "Ticks are evenly spaced in price."
+   },
+   {
+    "id": "c2",
+    "title": "Explains ranges",
+    "question": "Why did 0.5 SOL at ±9% give a quarter of the liquidity that 10 SOL at ±45% gave?",
+    "not_yet": "Says liquidity is proportional to SOL.",
+    "support": "Mentions the range width.",
+    "independent": "Uses L = Δx·√P·√Pb/(√Pb−√P) to show the narrower range concentrates the same tokens into more L.",
+    "misconception": "A position earns the same fee share whatever its range."
+   },
+   {
+    "id": "c3",
+    "title": "Feeds a swap its accounts",
+    "question": "A swap fails with NotEnoughTickArrayAccount. What was missing, and how do you find it?",
+    "not_yet": "Retries with more compute.",
+    "support": "Says a tick array is missing.",
+    "independent": "Lists the pool's initialized arrays (bitmap or getProgramAccounts) and passes every array in swap direction after the bitmap extension.",
+    "misconception": "The program finds tick arrays by itself."
+   },
+   {
+    "id": "c4",
+    "title": "Settles a limit order",
+    "question": "After the price crosses your order's tick, where is your scUSDC, and what do you send to get it?",
+    "not_yet": "Expects it to be in the wallet already.",
+    "support": "Finds settle_limit_order.",
+    "independent": "Explains the phase-based fill in the tick, and that settle (or decrease) pays out and close returns the rent once nothing is unfilled.",
+    "misconception": "A swap pays limit-order owners directly."
+   }
+  ]
+ },
+ "learning_loop": {
+  "objective": "Explain how a limit order fills, then prove it by placing one and watching a swap cross it.",
+  "predict_question": "You sell 0.02 SOL on tick −18,900 while the pool sits at −18,960. A swap then pushes the price to tick −18,870. What do you receive?",
+  "predict_options": [
+   {
+    "id": "mkt",
+    "label": "0.02 × the price at −18,870, minus the 0.25% fee"
+   },
+   {
+    "id": "tick",
+    "label": "Exactly 0.02 × price(−18,900) = 3.0217 scUSDC, no fee, claimed when you settle"
+   },
+   {
+    "id": "none",
+    "label": "Nothing: the order only fills if the price stays above the tick"
+   }
+  ],
+  "predict_answer": "tick",
+  "predict_why": "The order rests on a single tick. When the swap crosses that tick, the whole resting amount converts at exactly price(tick), and the swap pays no fee for that part. The payout sits in the vault, attributed to the tick's phase, until your settle or decrease. The UI tester received 3.021721 scUSDC for 0.02 SOL on −18,900.",
+  "act": "In practical mode, connect a Devnet wallet, open a small position, collect its fees, then place a 0.02 SOL sell order one tick spacing above the price, push the price through it with a scUSDC → SOL swap, reload and withdraw. In observation mode, open the recorded order, crossing and settle signatures under Proof.",
+  "inspect": [
+   {
+    "id": "wallet",
+    "label": "Your wallet (short)",
+    "placeholder": "e.g. 9GVd…"
+   },
+   {
+    "id": "nft",
+    "label": "Position NFT (short)",
+    "placeholder": "e.g. 3EtE…"
+   },
+   {
+    "id": "ticks",
+    "label": "Position ticks",
+    "placeholder": "e.g. −19,980..−17,940"
+   },
+   {
+    "id": "order",
+    "label": "Order tick and price",
+    "placeholder": "e.g. −18,900 @ 151.0861"
+   },
+   {
+    "id": "paid",
+    "label": "scUSDC received for the order",
+    "placeholder": "e.g. 3.021721"
+   }
+  ],
+  "explain_question": "Why does a crossing swap not need the limit-order owners' accounts, and what does settle_limit_order compute?",
+  "transfer": "The admin creates config 1 with tick spacing 10 and a 0.05% fee, and a new SOL/scUSDC pool on it gets the same seed. How do tick arrays, the finest possible range, and the limit-order price grid differ from this pool?"
+ },
+ "reference_release": {
+  "fork": "https://github.com/Blockchains/raydium-clmm",
+  "commit": "6b2da18aa86cf235df4b9b9f632074b4e5e2a6ad",
+  "program": "5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4",
+  "so_sha256": "4831423c849e1b0a914097d72477d34b1cdf063b70f7db4815dd8afb29aee85b",
+  "toolchain": {
+   "solana_cli": "3.1.10 (cargo-build-sbf), 4.1.2 for deploy",
+   "platform_tools": "v1.54",
+   "sbpf": "v3",
+   "host_rust": "stable 1.100",
+   "anchor_lang": "1.0.2",
+   "node": "22+",
+   "sdk": "@anchor-lang/core 1.0.2 + @raydium-io/raydium-sdk-v2 (sqrt-price maths) in scripts; @coral-xyz/anchor 0.32.1 + @solana/web3.js 1.98.4 + @solana/spl-token 0.4.13 in the app"
+  },
+  "practice_identities": [
+   [
+    "admin / deployer / fee owner",
+    "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+   ],
+   [
+    "pool-creator (script)",
+    "81FChLcmgs2ZPHWpWJHBLEM6crtXTd9NCAKux2hvBC68"
+   ],
+   [
+    "student-1 (script)",
+    "C6e9LAYZThKkWQsqQP9pXztJukQqorSeUa7xMQiriDqE"
+   ],
+   [
+    "UI tester",
+    "9GVdMdtyWroM7qwuooohiQdjsXqMWRfFRagmn9KVbspT"
+   ]
+  ],
+  "reset": "Delete solcollege-devnet/scripts/state.json, choose a new CONFIG_INDEX in bootstrap.mjs and run `node bootstrap.mjs bootstrap` for a fresh config, pool and seed position. Copy the new addresses into app/src/deployment.json and rebuild. The program does not need redeploying.",
+  "backlog": [
+   "Rewards: initialize_reward + set_reward_params, with rewards shown per position",
+   "A second fee tier (tick spacing 10, 0.05%) for comparison",
+   "increase_limit_order and buy-side (one-for-zero) orders from the app",
+   "A dynamic-fee config",
+   "Run the upstream TypeScript suite against the fork in CI"
+  ]
+ }
+}

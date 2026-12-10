@@ -1,0 +1,153 @@
+{
+ "learn": [
+  "Explain how a concentrated-liquidity pool prices a swap from ticks and a Q64.64 square-root price, and why a swap must load the tick arrays it may cross.",
+  "Open a ranged position as a Token-2022 NFT, collect its fees, remove liquidity and close it on devnet.",
+  "Place an on-chain limit order on a tick, fill it by crossing the price, and settle it."
+ ],
+ "prereqs": [
+  "Raydium CPMM lesson: constant-product swaps, vaults and slippage thresholds.",
+  "Associated token accounts, wrapped SOL and the Token-2022 program."
+ ],
+ "know": "A market stall that only sells between two prices. Inside that band its stock works hard; outside it, the stall shuts. Many stalls with different bands together form the price curve.",
+ "concepts": [
+  {
+   "h": "Ticks and the square-root price",
+   "body": [
+    "Price is stored as sqrt(price) in Q64.64 fixed point. Tick i means a price of 1.0001^i, adjusted for decimals: with SOL (9 decimals) and scUSDC (6), tick i is 1.0001^i × 1000 scUSDC per SOL. This pool uses tick spacing 60, so positions and limit orders sit on multiples of 60, and each tick array holds 60 initialised slots covering 3,600 ticks."
+   ]
+  },
+  {
+   "h": "Ranged liquidity",
+   "body": [
+    "A position supplies liquidity only between its lower and upper ticks. Inside the range it holds both tokens and earns fees; once the price leaves the range it is entirely one token and earns nothing. The same deposit gives far more depth near the price than a constant-product pool would."
+   ]
+  },
+  {
+   "h": "Tick arrays and the bitmap extension",
+   "body": [
+    "A swap walks the price across initialised ticks, so every tick array it may enter must be passed as a remaining account, in swap direction, after the bitmap extension. The pool bitmap records which arrays exist; the extension account covers arrays far from the price."
+   ]
+  },
+  {
+   "h": "Limit orders",
+   "body": [
+    "A limit order deposits one token on a single tick. When a swap crosses that tick, the order is filled at the tick price and its owner can settle the other token. The lab sold 0.3 SOL and settled 45.325825 scUSDC, which is 151.0861 scUSDC per SOL."
+   ]
+  }
+ ],
+ "walk_intro": [
+  "Excerpts are from the Sol.College fork at the commit deployed to devnet. The devnet build only changes the program id and the admin keys, behind the `solcollege-devnet` feature."
+ ],
+ "walk": [
+  {
+   "h": "Every swap carries a price limit",
+   "path": "programs/amm/src/instructions/swap.rs",
+   "a": 513,
+   "b": 526,
+   "body": [
+    "Before any tick is crossed, the swap refuses a zero amount, refuses a pool whose swap status bit has been switched off by the admin (`NotApproved`), and checks that `sqrt_price_limit_x64` sits on the correct side of the current price. Selling SOL (token 0) for scUSDC moves the price down, so the limit must be below the pool price."
+   ],
+   "after": [
+    "The dApp passes 0, which `swap_v2` replaces with the extreme price for the swap direction and pairs with a rule that the swap must fill completely. The student is protected by the minimum output instead: the app quotes the swap with `simulateTransaction` and sends a threshold 1% below the quote."
+   ],
+   "code": "    require!(amount_specified != 0, ErrorCode::ZeroAmountSpecified);\n    if !pool_state.get_status_by_bit(PoolStatusBitIndex::Swap) {\n        return err!(ErrorCode::NotApproved);\n    }\n    require!(\n        if zero_for_one {\n            sqrt_price_limit_x64 < pool_state.sqrt_price_x64\n                && sqrt_price_limit_x64 > tick_math::MIN_SQRT_PRICE_X64\n        } else {\n            sqrt_price_limit_x64 > pool_state.sqrt_price_x64\n                && sqrt_price_limit_x64 < tick_math::MAX_SQRT_PRICE_X64\n        },\n        ErrorCode::SqrtPriceLimitOverflow\n    );"
+  },
+  {
+   "h": "Slippage is checked after the swap runs",
+   "path": "programs/amm/src/instructions/swap_v2.rs",
+   "a": 363,
+   "b": 375,
+   "body": [
+    "`swap_v2` runs the whole swap and then compares the result with `other_amount_threshold`. For exact-in the threshold is the minimum output; for exact-out it is the maximum input."
+   ],
+   "after": [
+    "The lab sent an exact-in swap with a minimum output above the quote. It failed with `TooLittleOutputReceived` (6018), and no tokens moved because the whole transaction reverted."
+   ],
+   "code": "    if is_base_input {\n        require_gte!(\n            amount_result,\n            other_amount_threshold,\n            ErrorCode::TooLittleOutputReceived\n        );\n    } else {\n        require_gte!(\n            other_amount_threshold,\n            amount_result,\n            ErrorCode::TooMuchInputPaid\n        );\n    }"
+  },
+  {
+   "h": "A limit order must sit on the far side of the price",
+   "path": "programs/amm/src/instructions/limit_order/open_limit_order.rs",
+   "a": 271,
+   "b": 293,
+   "body": [
+    "A limit order is liquidity parked on one tick. A sell order for SOL (`zero_for_one`) must be above the current tick, on a multiple of the tick spacing (60 in this pool)."
+   ],
+   "after": [
+    "The dApp page refuses a sell price at or below the market before it builds a transaction, so this check never has to fire for a student."
+   ],
+   "code": "pub fn check_tick_index(\n    tick_index: i32,\n    zero_for_one: bool,\n    tick_current: i32,\n    tick_spacing: u16,\n) -> Result<()> {\n    require!(\n        tick_index > tick_math::MIN_TICK && tick_index < tick_math::MAX_TICK,\n        ErrorCode::InvalidTickIndex\n    );\n\n    if tick_index % i32::from(tick_spacing) != 0 {\n        return err!(ErrorCode::TickAndSpacingNotMatch);\n    }\n\n    if (zero_for_one && tick_index <= tick_current) || (!zero_for_one && tick_index >= tick_current)\n    {\n        return err!(ErrorCode::InvalidTickIndex);\n    }\n    Ok(())\n}\n"
+  },
+  {
+   "h": "A position closes only when it is empty",
+   "path": "programs/amm/src/instructions/close_position.rs",
+   "a": 54,
+   "b": 66,
+   "body": [
+    "Closing burns the position NFT and returns the rent. The program refuses while the position still has liquidity or uncollected fees."
+   ],
+   "after": [
+    "The lab called `close_position` on a position that still held liquidity and got `ClosePositionErr` (6003). The successful close first removed all liquidity with `decrease_liquidity_v2`, which also collects fees."
+   ],
+   "code": "pub fn close_position<'info>(ctx: Context<'info, ClosePosition<'info>>) -> Result<()> {\n    if ctx.accounts.personal_position.liquidity != 0\n        || ctx.accounts.personal_position.token_fees_owed_0 != 0\n        || ctx.accounts.personal_position.token_fees_owed_1 != 0\n    {\n        msg!(\n            \"remaing liquidity:{},token_fees_owed_0:{},token_fees_owed_1:{}\",\n            ctx.accounts.personal_position.liquidity,\n            ctx.accounts.personal_position.token_fees_owed_0,\n            ctx.accounts.personal_position.token_fees_owed_1\n        );\n        return err!(ErrorCode::ClosePositionErr);\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Missing tick arrays.",
+   "body": "A swap that crosses into an array you did not pass fails with `NotEnoughTickArrayAccount`. Read the initialised arrays from chain, not from a cached list, because other users create new ones."
+  },
+  {
+   "t": "No slippage bound.",
+   "body": "With no price limit and a threshold of 0, a thin or moved pool can give a terrible fill. Always send a minimum output (exact-in) or a maximum input (exact-out) derived from a fresh quote.",
+   "security": true
+  },
+  {
+   "t": "Out-of-range positions.",
+   "body": "A range that does not contain the current price takes only one token and earns no fees until the price returns."
+  },
+  {
+   "t": "Closing too early.",
+   "body": "`close_position` fails while liquidity or fees remain. Remove liquidity to zero first; that call also collects fees."
+  },
+  {
+   "t": "Admin keys in the fork.",
+   "body": "The fee owner and admin addresses are compiled into the program. A fork that keeps upstream mainnet keys cannot create fee tiers or collect protocol fees, which is why the devnet build maps them to its own deployer.",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "swap, provide a range and fill a limit order",
+  "steps": [
+   "Get devnet SOL from faucet.solana.com, connect your wallet on the dApp page, and get scUSDC by swapping a little SOL.",
+   "Swap 0.05 SOL to scUSDC and compare the result with the quote shown before you signed.",
+   "Open a position with a 10% range around the price, swap again, then collect fees from the position card.",
+   "Place a sell order for 0.02 SOL a little above the price. Swap scUSDC to SOL until the pool price passes your order (or wait for another trader to do it), then withdraw the filled scUSDC.",
+   "Remove all liquidity and close the position."
+  ],
+  "expect": [
+   "Every action links to a confirmed devnet transaction in Explorer.",
+   "The filled limit order pays the tick price shown when you placed it.",
+   "The closed position NFT disappears from your wallet and its rent comes back."
+  ],
+  "stretch": "Swap exact-out instead of exact-in and set a maximum input below the quote to see `TooMuchInputPaid`."
+ },
+ "check": [
+  {
+   "q": "Why must a swap be given tick arrays?",
+   "a": "The program can only read accounts passed in the transaction, and a swap may cross initialised ticks stored in those arrays."
+  },
+  {
+   "q": "What happens to a position when the price leaves its range?",
+   "a": "It holds only one token and earns no fees until the price comes back."
+  },
+  {
+   "q": "When is a sell limit order filled?",
+   "a": "When a swap moves the price up through its tick; it then fills at that tick price."
+  },
+  {
+   "q": "Why did the first close_position attempt fail?",
+   "a": "The position still had liquidity, so the program returned ClosePositionErr."
+  }
+ ]
+}
