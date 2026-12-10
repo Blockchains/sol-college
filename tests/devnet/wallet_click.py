@@ -246,6 +246,52 @@ def run(pg):
         pg.get_by_label('Percent of LP to remove', exact=True).fill('10'); act('reject_remove_with_no_lp_via_ui (client-side guard)', 'Remove liquidity')
         log(step='state_after', price=pg.get_by_test_id('price').inner_text(), liq=pg.get_by_test_id('liq-sol').inner_text(), msol=pg.get_by_test_id('bal-msol').inner_text(),
             scroll_width=pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]'))
+    elif app == 'clmm':
+        # Raydium CLMM (Sol.College devnet deployment): swap both ways, open a concentrated position, collect fees, remove 50%, a limit order that a swap crosses, withdraw it, remove all + close, guards
+        import subprocess
+        SCRIPTS = os.environ.get('CLMM_SCRIPTS', '/workspace/sol-college/clmm-fork/raydium-clmm/solcollege-devnet/scripts')
+        sw = lambda: pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]')
+        pg.goto(base, wait_until='domcontentloaded'); pump(pg, 7000)
+        log(step='pool_loaded', price=pg.get_by_test_id('price').inner_text(), tick=pg.get_by_test_id('tick').inner_text(), liquidity=pg.get_by_test_id('liquidity').inner_text(), scroll_width=sw())
+        pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800)
+        pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 6000)
+        log(step='connected', connected=pg.get_by_test_id('wallet').inner_text().replace('\n', '').strip() == ADDR, sol=pg.get_by_test_id('bal-sol').inner_text(), usdc=pg.get_by_test_id('bal-usdc').inner_text())
+        def act(label, button):
+            stx = lambda: pg.get_by_test_id('status').inner_text()
+            n = len(SENT); prev = stx(); (pg.get_by_role('button', name=button) if isinstance(button, (str, re.Pattern)) else button).click(); st = ''
+            for _ in range(75):
+                pump(pg, 1000); st = stx()
+                if st == prev: continue
+                if ' confirmed' in st or 'failed' in st or 'Enter ' in st or 'Not enough' in st or 'needs about' in st: break
+            sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html())
+            log(step=label, status=st[:300], sig=sigs[0] if sigs and 'confirmed' in st else None, sent=sigs_new(n)); pump(pg, 3000)
+        swap = re.compile(r'^Swap \(1%')
+        pg.get_by_label('Swap amount').fill('0.05'); pump(pg, 4000); log(step='quote_sol_in', quote=pg.get_by_test_id('quote').inner_text()); act('swap_0.05_SOL_to_scUSDC_via_ui', swap)
+        pg.get_by_role('button', name='scUSDC → SOL').click(); pg.get_by_label('Swap amount').fill('2'); pump(pg, 4000); log(step='quote_usdc_in', quote=pg.get_by_test_id('quote').inner_text()); act('swap_2_scUSDC_to_SOL_via_ui', swap)
+        pg.get_by_label('Swap amount').fill('0'); act('reject_zero_amount_via_ui (client-side guard)', swap)
+        pg.get_by_label('Position SOL amount').fill('0.02'); pg.get_by_label('Range percent').fill('10'); log(step='lp_quote', quote=pg.get_by_test_id('lp-quote').inner_text())
+        act('open_position_0.02_SOL_pm10pct_via_ui', 'Open position')
+        log(step='position_listed', text=pg.get_by_test_id('positions').inner_text()[:400])
+        pg.get_by_role('button', name='SOL → scUSDC').click(); pg.get_by_label('Swap amount').fill('0.1'); pump(pg, 4000); act('swap_0.1_SOL_so_the_position_earns_via_ui', swap)
+        pg.get_by_role('button', name='scUSDC → SOL').click(); pg.get_by_label('Swap amount').fill('10'); pump(pg, 4000); act('swap_10_scUSDC_back_via_ui', swap)
+        pump(pg, 4000); log(step='fees_before_collect', fees=pg.get_by_test_id('pos-fees').first.inner_text())
+        act('collect_fees_via_ui', pg.get_by_role('button', name='Collect fees').first)
+        act('remove_50pct_via_ui', pg.get_by_role('button', name='Remove 50%').first)
+        price = float(pg.get_by_test_id('price').inner_text().split()[0])
+        pg.get_by_label('Limit order SOL amount').fill('0.02'); pg.get_by_label('Limit order price').fill(f'{price * 1.001:.4f}'); log(step='limit_quote', quote=pg.get_by_test_id('lo-quote').inner_text())
+        act('open_limit_order_sell_0.02_SOL_via_ui', 'Place limit order')
+        log(step='order_listed', text=pg.get_by_test_id('orders').inner_text()[:400])
+        tick = int(re.search(r'tick (-?\d+)', pg.get_by_test_id('lo-quote').inner_text()).group(1))
+        out = subprocess.run(['node', 'bootstrap.mjs', 'cross', str(tick)], cwd=SCRIPTS, capture_output=True, text=True).stdout.strip().splitlines()
+        log(step='script_trader_crosses_the_order', result=[json.loads(x) for x in out if x.startswith('{')][-1:])
+        pump(pg, 2000); pg.reload(wait_until='domcontentloaded'); pump(pg, 6000)
+        pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800); pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 8000)
+        log(step='order_after_cross', text=pg.get_by_test_id('orders').inner_text()[:400])
+        act('withdraw_and_close_filled_order_via_ui', pg.get_by_role('button', name='Withdraw & close order').first)
+        act('remove_all_and_close_position_via_ui', pg.get_by_role('button', name='Remove all & close').first)
+        log(step='positions_after', text=pg.get_by_test_id('positions').inner_text()[:200], orders=pg.get_by_test_id('orders').inner_text()[:200])
+        pg.get_by_label('Limit order SOL amount').fill('0.01'); pg.get_by_label('Limit order price').fill('100'); act('reject_sell_order_below_market_via_ui (client-side guard)', 'Place limit order')
+        log(step='pool_after', price=pg.get_by_test_id('price').inner_text(), tick=pg.get_by_test_id('tick').inner_text(), scroll_width=sw())
     elif app == 'meteora':
         # Meteora DAMM v2 (Sol.College devnet deployment): swap both ways, open a position, add to it, claim fees, remove part then all (closes the position), client-side guards
         pg.goto(base, wait_until='domcontentloaded'); pump(pg, 6000)

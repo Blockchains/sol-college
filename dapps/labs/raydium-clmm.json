@@ -1,0 +1,161 @@
+{
+  "lab_id": "raydium-clmm",
+  "lab_version": "6b2da18aa86cf235df4b9b9f632074b4e5e2a6ad",
+  "upstream": {
+    "repository": "https://github.com/raydium-io/raydium-clmm",
+    "commit": "6d7a0f82d2f293c553c69aaf943377367c6c4cc6"
+  },
+  "practice_fork": {
+    "repository": "https://github.com/Blockchains/raydium-clmm",
+    "commit": "6b2da18aa86cf235df4b9b9f632074b4e5e2a6ad",
+    "patch_set": "solcollege-devnet Cargo feature (programs/amm/src/lib.rs program id + admin/fee-owner modules, instructions/admin/create_support_mint_associated.rs)"
+  },
+  "deployment": {
+    "network": "devnet",
+    "program_id": "5KN8JbNvmxriaGcuB1SnLjqFWekvY7Qt9Lebk187mLC4",
+    "idl_hash": null,
+    "frontend_build_id": "dapps/static/raydium-clmm"
+  },
+  "verification": {
+    "latest_run_id": "tests/devnet/logs/raydium-clmm-2026-12-10.jsonl",
+    "test_status": "passed_recorded_test",
+    "verified_date": "2026-12-10",
+    "method": "tests/devnet/raydium-clmm.mjs",
+    "evidence": {
+      "steps": [
+        [
+          "Deploy raydium_clmm.so (1,276,480 bytes, SBPF v3, sha256 4831423c\u2026) as an upgradeable program",
+          "21DARvStiQmjzULVx48ipqzoLerEctpGgdDb11RTh998dKPjhAjCPmCCAMbRSMVCnAQpmMwTobESGZFpypKpKN6x"
+        ],
+        [
+          "create_amm_config index 0 by the admin: tick spacing 60, trade fee 0.25%, 12% of it to the protocol and 4% to the fund (config Ez7io3fP\u2026)",
+          "3r3W7ciPR9j2VCd1kNP9xFwPm6hc9AKP5N1EzSYqS4AReUJGCzypdqs4waQ9YnCDqFi9V1zQ9sEpi8vzbQsNsjTS"
+        ],
+        [
+          "Fund the pool-creator identity 81FChLcm\u2026: 10.6 SOL + 5,000 scUSDC",
+          "7R7T5edwPW2QzacrzvZdt11REyZCWCttMBRHnb1u8cpXjxz1JPNhdq5iKscLm1iSKcPyMubowTcuU7J8PnMmrke"
+        ],
+        [
+          "create_pool: SOL/scUSDC pool 4hAFVdJ9\u2026 at 150 scUSDC per SOL (sqrt_price_x64 7144393258922745604, tick \u221218,973), with its vaults, observation account and tick-array bitmap extension",
+          "5E2KMFM9M68bS1kyvGEesnHcTyTpG3GANH3zhRv6zvsxfBerFBwgnUggoiXCrH7geeAKcRnVSxVnvb6EW1EDgJYa"
+        ],
+        [
+          "pool-creator wraps 10 SOL",
+          "5X8AFFvp19xW12HWcY91cHSuZ8ypVQ5D5boc9qLQjuiVNaarnB3g6R5xbGFHxHSb2qodGKSwLa64ZiW6AFu7tNre"
+        ],
+        [
+          "pool-creator open_position_with_token22_nft: seed position over ticks \u221224,060..\u221214,160 (90.19\u2013242.70 scUSDC per SOL), exactly 10 SOL base + 1,575.494037 scUSDC computed by the program",
+          "2zomaJTXxQG98B1ZKzVKdqjTn9Z8PWDr2W9HCCJESyzaUht1P2hYqjTK8pGZLbxg5MrAjZDbepswi8E3mfsdVqXS"
+        ],
+        [
+          "Fund practice identity student-1 (2.5 SOL + 500 scUSDC) and wrap 1.5 SOL",
+          "3H4m3dQtH8pT12b2xnKXVPJ3Nw1B3Adag9NN9WC3Vmsi1n2xC8Qe7a3z7MDSFstHxcX3LcEhDUNT1Py3BM8hJWsK"
+        ],
+        [
+          "student-1 opens a narrow position, ticks \u221219,860..\u221218,060 (\u2248\u00b19%): exactly 0.5 SOL + 73.046256 scUSDC, liquidity 4,343,774,196 against the seed position's 18,111,564,757 for 10 SOL",
+          "3TZGoiG6KuR17QiJe4BmXB88K5bvynxGVinKs1ZhdjbuF57RZNcYCdMx9MjMk2LeknNnpSiDpbEnoTjr5No9CAGj"
+        ],
+        [
+          "student-1 swap_v2 exact-in 0.2 SOL \u2192 29.822384 scUSDC (received = simulated quote exactly)",
+          "AP6hkRCXCKjcVVf9AUiwxb8ryPxMerMW8TqKvnMuiLoF5zWPGSGX31WXWu1W1zWj5w7jSaxELRquJZH3fzjvmyg"
+        ],
+        [
+          "student-1 swap_v2 exact-out: exactly 0.1 SOL out for 14.960356 scUSDC (= simulated cost)",
+          "4DT5z4bGaaoKRoES9NTgQpFn6L3p6XRyw1koShiDu4Sxmsp8MERxSdSb48P2muRV5NsrTLM8vwYJo5HLT4GesMXp"
+        ],
+        [
+          "student-1 increase_liquidity_v2: +0.2 SOL base at the pool ratio",
+          "5mQ9MJoEy3Rfare1nT2sp3bmjdrp5CDYuy3w4fkeLcHHdpYC3XpM7VVeALgANDAYMNP5dLrnW3YhTQZTFXHnmjby"
+        ],
+        [
+          "student-1 decrease_liquidity_v2 with liquidity 0: collects 0.000081245 SOL + 0.006077 scUSDC of swap fees",
+          "2wNXcha4dA9QMt78URi26ea9DJm5SkyZXV5DyHcs3KRzhuFXnHWqjfVirRpHGPwYidcb7EzLdGZ8Jk5qa9egS7KV"
+        ],
+        [
+          "student-1 decrease_liquidity_v2: removes half (3,008,439,135 of 6,016,878,270 liquidity)",
+          "4KAG89EGJFQU9vfNnEsL9HQxZDG9svKRy4vrv5pVKdnAkqmCVmVPjpvYH2HkiY1TCZisUu1TyeMnXedJR2piNqkS"
+        ],
+        [
+          "student-1 open_limit_order: sell 0.3 SOL on tick \u221218,900 (151.086 scUSDC per SOL) while the pool sits at tick \u221219,007",
+          "3FaLUwG9U7wzmwuVCnfjfwBhh7Xh8oEscGcDJVza6HjTk2WJ2UDK2u93nT7YqeLC4pjBsGNDHkALYtj2zYAoSd6u"
+        ],
+        [
+          "trader-1 swap_v2 buys SOL with sqrt_price_limit at tick \u221218,870: 101.47508 scUSDC in, 0.671375058 SOL out, the price crosses the order's tick",
+          "5ehVs1mavzC4FfUqpZzDZJH3urme6PV5hPA3GpJ9uGXk5UcdGdSQPH4FJCFHuLiyc3FLUyHteGW9EY4dB8SWSgBi"
+        ],
+        [
+          "student-1 settle_limit_order: receives 45.325825 scUSDC for the 0.3 SOL, exactly 151.0861 per SOL (the tick's price, no fee)",
+          "2x8NiGPnkhmDvS4h6pnfePUKZ7cwZvKBwGXLYVRFoqMbxuKZrt43NrmoUHa9EziSQkXnqXXFcCizabNw3XJERTtW"
+        ],
+        [
+          "student-1 close_limit_order: rent back to the owner",
+          "3Wp1MGHgGxuSH1iB7f9Mzk9yyKTurcYp8PncogpYVrmsQby6QQKiWNmkBZebme6QTvnintv11uV493mkdcfufatc"
+        ],
+        [
+          "student-1 decrease_liquidity_v2: removes the remaining 3,008,439,135 liquidity",
+          "2XDufjfzeRjQeXvJSeCXSabzMXEHBf7y2SHKkUAA3uFU553GfB2Ev6aX9nrogy8kBwCZ8qUePEp2tY3AHRULzMFJ"
+        ],
+        [
+          "student-1 close_position: burns the Token-2022 position NFT and returns the rent",
+          "2rQ67zhgffy5QuABUXUze3ifUrVc2fi1A9mdnnBhxB2oWm5hWApbypXk64sw2Yy3Sb83XRjKgMgoThK5i1CFrydH"
+        ],
+        [
+          "collect_protocol_fee by the admin: 60,000 lamports + 0.034929 scUSDC, the 12% protocol share of the run's swap fees",
+          "3N2M7GU5qxSexvEKK3Mkodb6Firkkd5a1kVSF172hdFg4xcVsWN4kJEUnsWLfMHt9y9rhj9RRCm7dEhCTeJAvuEN"
+        ],
+        [
+          "Hosted-app build served locally, injected test wallet 9GVdMdty\u2026, 320 px: swap 0.05 SOL \u2192 7.527299 scUSDC (simulated quote)",
+          "4f94NtYQCFNPtHSsRuhyxZXk7qL7J4rUL8x7aJcAhoc3bcBaU29zqhs9D4zVXwraYxsvVKFFaEoRAYvgcvBuNmry"
+        ],
+        [
+          "Same app: swap 2 scUSDC \u2192 0.01322903 SOL",
+          "2sfeQrxgHo8JskeU3Pm54dXXSukfnWvojE49R26DGxaaGT1dpFLjWncWnyeHSV9j9hJo8Brxvt2jtFQcLodZZMpR"
+        ],
+        [
+          "Same app: open a \u00b110% position (ticks \u221219,980..\u221217,940) with 0.02 SOL + 3.283 scUSDC; a new Token-2022 position NFT co-signs",
+          "5fp7G5u3YdUsVqRC66ts6C3HaQojF5q2P1B5wVh1X9zbU8uWC7KrqTgRsoY2X1fq3Gc4x1CPJkpTD2CWQSPqVCot"
+        ],
+        [
+          "Same app: swap 0.1 SOL so the position earns fees",
+          "4L9wnQjWnvHheZtGam3ELL2Y4YEZYaDcytxDsdoUCaS19edqVrDXnUuBYX3ursGgevLTCUBQM1y5BXnUeuRD9EfS"
+        ],
+        [
+          "Same app: swap 10 scUSDC back",
+          "3VVr7RM8q4U2CtnXYGrSky4cxXXLCDoPudrcj3fim6m6Aah59HDRD3kTkNEukA7n1ykGkVq8sXt8LFkFhsUvWkfn"
+        ],
+        [
+          "Same app: collect 0.000001874 SOL + 0.000187 scUSDC of fees (the amount the simulation previewed)",
+          "2GpAUon8vqj7cUxGjgJVBoWHfobT7cKffDTYQgLoaZHhnihpthjziLRpmzv72ZKejwjeBFNqrpXvyWY6j9KoQYzF"
+        ],
+        [
+          "Same app: remove 50% of the position",
+          "5PbPGEpLhvm4akLEubPK5cAv4d5ZVwU7ULnhYb8p2cjKH7cH8VeyQKfYQG2326LuwjfUx3fcHr6ifastFE8VAzUX"
+        ],
+        [
+          "Same app: limit order selling 0.02 SOL on tick \u221218,900 (151.0861 scUSDC per SOL)",
+          "2BB6KD9PQCgEi8bHGLJFSRPhgDmUmTqMVzcqxW9KJx14R6cLqEZGW3jVbAUFvECLbBtCaHSXjYMLYhgprQzkg3KB"
+        ],
+        [
+          "trader-1 (script) swaps up to tick \u221218,870 and crosses the UI tester's order on tick \u221218,900",
+          "3B6UoBdkUdUnvExsMpSq7LWRFTtE384vW6Vbsj9DWVJu1VpVt4ozQidgEFv3EUD517aQ7VJrdzki49Tc1wtyR8VK"
+        ],
+        [
+          "Same app, after a script swap crossed the tick: withdraw 3.021721 scUSDC and close the order in one transaction",
+          "2obFQAEXW9EMoT554JmW8C8ZcRcsnEHe1hxShtcYf5NrZjAVEBieCthnwQSyyXz2ur5GbmUiPYkd71eEcLLsZd45"
+        ],
+        [
+          "Same app: remove all liquidity, burn the position NFT and close the position",
+          "r1ryjfDjDsetn8TfB7R1MhHaFNyzRfNiH9EQsrq3sR6fJXxbq55kHmGaRVBisdLZ3MLiwBJy4mPHLTV6wrMaGbt"
+        ]
+      ],
+      "functional_evidence": "The program is deployed and matches the build at the pinned commit. An AMM config, a SOL/scUSDC pool and a 10 SOL seed position were created. A script landed exact-in and exact-out swaps, a narrow position, increase and decrease (fees and half), a limit order that a swap crossed, its settlement and close, the position's close, and the protocol-fee collection on Devnet. Every simulated quote matched the amount received. From the browser app, swaps, open position, collect fees, remove half, a limit order with withdraw-after-fill, and remove-all with close also landed. Three rejections are recorded on chain.",
+      "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py clmm) against the same build served locally. The run read the pool price, tick and liquidity, then connected. It swapped 0.05 SOL \u2192 scUSDC and 2 scUSDC \u2192 SOL, and in both cases the quote shown was the simulated amount. It opened a \u00b110% position, which listed as 'in range, earning'. After two swaps it previewed and collected 0.000001874 SOL + 0.000187 scUSDC of fees, then removed 50%. Next it placed a 0.02 SOL sell order on tick \u221218,900. A script swap crossed the order, and the app's withdraw preview changed from '0 scUSDC + 0.02 SOL' to '3.021721 scUSDC + 0 SOL'. It withdrew and closed the order, then removed all liquidity and closed the position. Every action showed 'confirmed' with its signature. A 0 amount and a sell price below the market were refused before signing. There were no console errors and no horizontal scroll at 320 px.",
+      "log": "tests/devnet/logs/raydium-clmm-2026-12-10.jsonl"
+    }
+  },
+  "limitations": [
+    "The program also has these, which the app does not use: rewards (initialize_reward, set_reward_params), the dynamic-fee config, customizable pools, Token-2022 pool mints, the legacy Metaplex position NFTs, the swap router, and increase_limit_order. The upstream TypeScript suite (surfpool mainnet fork) was not run. 200 Rust unit tests pass at this commit without features. 20 of them hard-code the mainnet program id and fail under solcollege-devnet."
+  ],
+  "standard_limitation": "Practice-environment evidence records specified behaviour under stated conditions. It is not a security audit, a guarantee of current availability or an endorsement of production use.",
+  "practice_boundary": "This exercise applies only to the environment identified on this page. It does not authorise testing the original project or any production deployment."
+}

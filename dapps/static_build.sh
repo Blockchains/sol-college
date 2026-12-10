@@ -7,6 +7,8 @@ case $slug in
      cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
   meteora-damm-v2) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL with @meteora-ag/cp-amm-sdk maths, against the devnet deployment in dapps/deployed/meteora-damm-v2.json
      cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
+  raydium-clmm) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL, quotes by simulateTransaction, against the devnet deployment in dapps/deployed/raydium-clmm.json
+     cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
   raydium-cpmm) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL, against the devnet deployment in dapps/deployed/raydium-cpmm.json
      cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
   solstage-web) cd "$src" && npm ci --no-audit --no-fund --legacy-peer-deps >/dev/null && npx tsc && npx vite build --base /dapps/$slug/ && cp -r dist/. "$out/";;
