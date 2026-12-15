@@ -7223,5 +7223,217 @@
     "limits": "The program also has these, which the app does not use: rewards (initialize_reward, set_reward_params), the dynamic-fee config, customizable pools, Token-2022 pool mints, the legacy Metaplex position NFTs, the swap router, and increase_limit_order. The upstream TypeScript suite (surfpool mainnet fork) was not run. 200 Rust unit tests pass at this commit without features. 20 of them hard-code the mainnet program id and fail under solcollege-devnet.",
     "functional": "full",
     "functional_evidence": "The program is deployed and matches the build at the pinned commit. An AMM config, a SOL/scUSDC pool and a 10 SOL seed position were created. A script landed exact-in and exact-out swaps, a narrow position, increase and decrease (fees and half), a limit order that a swap crossed, its settlement and close, the position's close, and the protocol-fee collection on Devnet. Every simulated quote matched the amount received. From the browser app, swaps, open position, collect fees, remove half, a limit order with withdraw-after-fill, and remove-all with close also landed. Three rejections are recorded on chain."
+  },
+  {
+    "slug": "phoenix-v1",
+    "name": "Phoenix: a fully on-chain limit order book on Devnet",
+    "lesson": "/explore/phoenix-v1/",
+    "app": "/dapps/phoenix-v1/",
+    "fork": "https://github.com/Blockchains/phoenix-v1",
+    "commit": "6aba63f4eec7d44febf97657aac88198422646fa",
+    "program": "BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym",
+    "programs": [
+      [
+        "phoenix",
+        "BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym"
+      ]
+    ],
+    "app_kind": "Static Vite + TypeScript app in the fork (solcollege-devnet/app). Trader instructions come from the generated builders in @ellipsis-labs/phoenix-sdk 2.0.3 with this deployment's program id and log authority passed in. The book, seats and free balances are decoded from the market account with the SDK's deserializeMarketData. Wallets connect through Wallet Standard. Every transaction is simulated first, and a failure shows the program's own log line. In the app you can swap either way (IOC with a 1% minimum fill), request a seat, and place limit or post-only bids and asks. You can also reduce half of an order, cancel one or all, and withdraw free funds.",
+    "learn": "A Phoenix market is one big account: a 576-byte header, then a FIFO order book of two red-black trees (bids and asks) and a third tree of traders, all inside 84,368 bytes for 512 + 512 orders and 128 seats. Prices are ticks and sizes are lots. Takers cross the book with Swap (IOC) and pay the taker fee in quote. Makers need an approved seat, rest orders with PlaceLimitOrder, and collect their fills as free balances on the market that they withdraw. Matching, fills and settlement all happen inside the one instruction, so nothing waits for a crank.",
+    "source": [
+      [
+        "src/program/processor/new_order.rs L140-L181 (process_swap: IOC/FOK only, no seat)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/program/processor/new_order.rs#L140-L181"
+      ],
+      [
+        "src/program/processor/new_order.rs L303-L334 (PlaceMultiplePostOnlyOrders)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/program/processor/new_order.rs#L303-L334"
+      ],
+      [
+        "src/state/markets/fifo.rs L606-L660 (taker fee and the fee-adjusted quote budgets)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/state/markets/fifo.rs#L606-L660"
+      ],
+      [
+        "src/state/markets/fifo.rs L830-L865 (PostOnly: reject or amend on cross)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/state/markets/fifo.rs#L830-L865"
+      ],
+      [
+        "src/state/markets/fifo.rs L1190-L1300 (match_order and self-trade behaviour)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/state/markets/fifo.rs#L1190-L1300"
+      ],
+      [
+        "src/program/processor/manage_seat.rs L98-L147 (ChangeSeatStatus: approval inserts the trader)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/program/processor/manage_seat.rs#L98-L147"
+      ],
+      [
+        "src/program/validation/checkers/phoenix_checkers.rs L186-L215 (seat checks: Seat must be approved)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/program/validation/checkers/phoenix_checkers.rs#L186-L215"
+      ],
+      [
+        "src/program/processor/initialize.rs L146-L200 (InitializeMarket: lot and tick rules, vault PDAs)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/program/processor/initialize.rs#L146-L200"
+      ],
+      [
+        "src/program/processor/fees.rs L17-L58 (CollectFees)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/program/processor/fees.rs#L17-L58"
+      ],
+      [
+        "src/lib.rs L57-L90 (solcollege-devnet program id and log authority)",
+        "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/src/lib.rs#L57-L90"
+      ]
+    ],
+    "flow": "tests/devnet/phoenix-v1.mjs",
+    "log": "tests/devnet/logs/phoenix-v1-2026-12-15.jsonl",
+    "browser_flow": "tests/devnet/wallet_click.py (app: phoenix)",
+    "browser_log": null,
+    "browser_log_local": "tests/devnet/logs/ui-clicks-phoenix-v1-2026-12-15-local.jsonl",
+    "verified": "2026-12-15",
+    "steps": [
+      [
+        "First deploy: an SBPF v3 build on upstream solana-program 1.14.9 (1,115,648 bytes). It loads, but every CPI fails with invalid program argument, so InitializeMarket could not create its vaults",
+        "2VMdri72nKBbB3bdxYrnuD55kRZouGZataJSCvhP3NsrdVsnDosMX38bwucCXd7sK6QEyS4hHLfXQs4wn8kUeqWc"
+      ],
+      [
+        "Upgrade to the solana-program 1.18.26 build (1113576 bytes, SBPF v3, sha256 53782ef0\u2026), the one that runs everything below",
+        "4HUxFDc3yDcagrnDwxqoxLnFYQV8ts843jaQe27ZGUVqs9uGqv375vDyy6wQmjgtBQb81u9z9WXdB7jKZSohk8pq"
+      ],
+      [
+        "fund market authority 2 SOL, market maker 22 SOL + 6,000 scUSDC, trader-1 4 SOL + 600 scUSDC, ui-tester 1.5 SOL",
+        "eiF4ouiggvXx5kZH1VWyycm4BM822qhEd8R8kSCqRJ1oM7PEtVw9atx81obfZZ3wFLv5btJ9yFvkW3DsJx6p983"
+      ],
+      [
+        "InitializeMarket SOL/scUSDC: 512 bids, 512 asks, 128 seats; base lot 0.001 SOL, quote lot 0.00001 scUSDC, tick 0.01 scUSDC, taker fee 10 bps (market 58esNamVq5WCr3XiJhpT3JvKGfWYqA7exL2vW6CG1tNN, rent 0.2190604 SOL)",
+        "5WSJc5ugSYPwhpx4243uktLSKSdokf6n5pGQw2qzKcSsyFf4AnCXJHdeCDTZcJ3cEuM7XCSdJHEaC1jQZxsGAbyy"
+      ],
+      [
+        "ChangeMarketStatus -> Active",
+        "64sTNenTtdtvtf48Kuurv5MeLtx1cPH6S35uHqHp7bFDBox7gbqNVz8gPgx4mqNGsN3ctmw11Az2qLPQBSZKEfk"
+      ],
+      [
+        "market maker: RequestSeat (status NotApproved)",
+        "2vHcwHHFtdC1mtBFtQbUadw7A64jM2gVdM1SwJ3Eu11U8oyiqowgPgqzRFDUQ9Zh5DQC6ed8c9FzWJEv8YTYsR7J"
+      ],
+      [
+        "market authority: ChangeSeatStatus market maker -> Approved",
+        "5Pd3ceunDoUKQbkApi1KANHxCtBmrn8PuGECB2Z4oDVjETQD2tQMNw4K1LUpATRPSjvAhHtv3pa7JaAR24bpni4X"
+      ],
+      [
+        "market maker: wrap 10.5 SOL and PlaceMultiplePostOnlyOrders: 5 bids 147.50-149.50 and 5 asks 150.50-152.50, 2 SOL each",
+        "3cyBckeahkRyKnTvKcFYkQBzWKSXaZ5ZeBEdeeyJ7VZB37AQt5jsWoAYtKqgrPKVffKJ7Zsp2mYjJ2QS8nnHer31"
+      ],
+      [
+        "trader-1: Swap buy SOL with 100 scUSDC (IOC, quote budget, min 0.6 SOL)",
+        "2pufFjLvHvRzmX8GTpB3Args6vsQtMSUx6obyZMFkwMW7xyzY5ECitHkH9utC1bWUZuXqRvoaxktCj2LAwWZ7KGD"
+      ],
+      [
+        "trader-1: Swap sell 0.5 SOL (IOC, min 74 scUSDC)",
+        "qeaXC6av2K2LCEypFaANtX78b38QdFvkk9W1tidgvmBoufyNhNiGnfCWgfV6EBJd7s9GzMGjSV4XxK2rvLRFZKZ"
+      ],
+      [
+        "market authority: RequestSeatAuthorized for trader-1 (the authority pays the seat rent; the seat still starts NotApproved)",
+        "4bvDKNzHg44GohKDQZiyfD15YRn3fywnuK1CUhp3w3D5VjbM4FZNtxXK37ymvynRm8HHmHipLE9ZUZMgmmr8hpvN"
+      ],
+      [
+        "market authority: ChangeSeatStatus trader-1 -> Approved",
+        "2Mvs2WXXxomC2EJDhxmQ7QPrR3asACeJmP59dJ7eEwjQEp9387miWGiiPVfN9ZBTyrv8GL3jpNfUoBPUBSwv1d3x"
+      ],
+      [
+        "trader-1: PlaceLimitOrder bid 1 SOL at 146.00 (rests below the book)",
+        "67aBKB22RLieNXsF45AWQqR4yGuyhMns1f8MPtvYyM35yMTHtzySTzJm1Nx5LdcoTazzeSEUsfqU2DCMoXnZGcvV"
+      ],
+      [
+        "trader-1: PlaceLimitOrder ask 3 SOL at 149.20: takes the 1.5 SOL left on the 149.50 bid, rests 1.5 SOL at 149.20",
+        "BqrYrKu5uyhGXs7ryVUcnsd5cBWerMBfoXhVfK4AvqiMVQEGwhvFvrhko8wJeokmDeF32szFw3TnEemKddLNK3H"
+      ],
+      [
+        "trader-1: ReduceOrder ask at 149.20 by 0.4 SOL",
+        "3Zp2nPKHTGHDwdGF9oFvq9BrcHZsTMFf2Bdi7GX1UFm3t2aUJzvzMYFxtSdAkbLqHuhv2kHXS8R71PViWX4BFMoc"
+      ],
+      [
+        "trader-1: CancelMultipleOrdersById the 146.00 bid",
+        "23t1bdpy58VfFFRAxZh2bWLb1Yuj2UHL81oTNU3PLT2S8mr5ek5fUZJm6WV5pxsjzh4KaF3YAmqtvcWeVciBZkJY"
+      ],
+      [
+        "market maker: Swap buy 0.3 SOL from the 149.20 ask (IOC base size, max price 150)",
+        "J2F2ZSR83EMRxZ9oAY5RNBLEYC1k3vmAE3d6nYzBBega6vknybrjoFQRzWiGBJPHVpenbGU2NkaUP4Zeb3rmcgU"
+      ],
+      [
+        "trader-1: CancelAllOrders",
+        "5sD96AteNTGnYTJ9vzdEcoNahpxsQpE758zpPYcXFFskFtdsTTb2V1niNp7kj9nEybaKhkXedXJZ2bLdinQe4ASk"
+      ],
+      [
+        "trader-1: WithdrawFunds (all free base and quote back to the wallet)",
+        "52qaJYYbST3iGsqM8cNFDQKCfWDFvrjc1JYtbA3LDHr6QmwnUqkSbvaJFugweegWNusUiPCXgqTFR7v3p7sjRQAh"
+      ],
+      [
+        "market maker: WithdrawFunds (fills credited to the seat)",
+        "26kP8LTVwZGN1szw2Msx2dZ7tEbxGAapQvCpBpjnBqQrDAcUGWVbGBJgHkYENnDQd7JJ4ajQ3vSYxuG8wBQ3tgML"
+      ],
+      [
+        "CollectFees to the fee collector's scUSDC account",
+        "2cwvvXpDwLfAweGAGYEvtrJ6qNXQML2rWt4djhHvneUmhTcPfLYpTP4re8aMCyeKkkNHio1MGqzuQrgYjdeHbctV"
+      ],
+      [
+        "market maker: Swap buy 0.04 SOL up to 150.4 (fills resting asks at or below that price)",
+        "48gFMBG312LBNVqpVTA7j63WpF5XpbMWDbEiCSyVzgR5XXRdayfypd2qQc6C9BjyqG4ufhAUGW12W9ykjKMATdsB"
+      ],
+      [
+        "market maker: CancelAllOrders and WithdrawFunds before re-quoting",
+        "5G3mdzCmiBq6ELS5je5iKdM11YdP6abZFpKX4qHEmuA4ioVqzo6cYBXgxJ5R3fY6bzWEdJXJzz93yT2cvdeShqg9"
+      ],
+      [
+        "swap sell 0.3 SOL (in the app)",
+        "5hAgyqhXhx2QrmEZJsD7TbxRaT3mciy1BkUzJhBs2MyhqqTPFfkMQoh2QMx3Eb4b8PqWMffVV9oTNqRqgsMjFfBW"
+      ],
+      [
+        "swap buy SOL with 10 scUSDC (in the app)",
+        "625jdcc2Ayvo8QEVUaM6j6K1xN3tt5zPe8r4fjxmUNgCASSSGVTg8v8RKJZ7MYndZ5ed43Tudzq3qy6E7xj8AWTx"
+      ],
+      [
+        "place bid 0.05 SOL at 146.25 (in the app)",
+        "VSnKKNYHiFNr7iifobELNgnuV87cNCqHGjw2Leaa9mnB2scRJCqTavReXJPp5cm6ds9ab8yoMmWX9Dpg7qYPU4h"
+      ],
+      [
+        "limit bid 0.01 at 151 crosses and takes (in the app)",
+        "2ygSMaq8Zn1X6WULVF7y5euVrNijpzHqPYUWdfHvTp1jNWnvxU7vLZFUpCd85kHyanEMcwb8TbVmknVGRqNhU2mG"
+      ],
+      [
+        "place ask 0.04 SOL at 150.40 inside the spread (in the app)",
+        "3Mo8eiRcvWZo8xnr9dyxLoBEJSfMxHCziN5iUV9DaieDkJSkwEGCtm1nCFu6Rd3TLUPbGWnB9guFmiLAxxA5ydEa"
+      ],
+      [
+        "reduce bid by half (in the app)",
+        "4AQHeNh584rhioK584bwrho9NgmM1j5QvYBjW38d3awh2ASnFXaH9D2ZEpLbtuxwDYb9iYG3euqHNQx4MKaAH7uq"
+      ],
+      [
+        "withdraw free funds (in the app)",
+        "2zDPSriQqPoanBYiYw9VoSat4yWSFDZb1D2r1fXBpW6VsUrZKfaroV8VG1FgAfgUTmwF15Ltsx7N3bQZcXxTmdvN"
+      ],
+      [
+        "place ask 0.02 SOL at 155 (in the app)",
+        "4pm5i8585M59r1b6V13weprab7JA98GCr3Wk1gSgFbL71mopYxUsUm1uTfbkUB9B4D1dAEnRVgRENUMLWRsoKPeX"
+      ],
+      [
+        "cancel one order (in the app)",
+        "3Lsb2s8rBqRQCLVDwqAAvsM5qsw5PwRCDwN6BqgnqSjZi3oSetd6M6esP4tH6DWXpstuByj7aLATcRxDSzwRkc7B"
+      ],
+      [
+        "cancel all orders (in the app)",
+        "55ymHvQPj5reN5BixCYsSF1kxhYpCP8NAi3fqx7jiHCgFQt6U5PukLFikfFVQ4FFHY1mba4g2Qt69RPxq1bLtk7s"
+      ]
+    ],
+    "negative": [
+      "swap before the market is Active: FOK and IOC orders are not allowed, market status is PostOnly.  / invalid account data for instruction (4Fhg58CV889Mn3rXHaLXgWcrvCnTxD6KaBc1Wgz9PCL4h6cLX5BxkM7oqrM5rqhS5wyoi6hH4mF9fD3TDDMoGMa3)",
+      "market maker: PlaceLimitOrder with an unapproved seat: custom program error: 0x15 (5V6VfkyCWwJZY4N7e1d81CDgKEvgfv3kp3FEh6sUSnAgbuTFhgqduougZrcLriQC2Sj486kcscZFjQBqiZXVScYm)",
+      "trader-1: ChangeSeatStatus by a non-authority signer: Invalid market authority.  / custom program error: 0x1 (ptM7fTUbF2NbfvKrcUrHW6QtD7CDcoVmLrbEZUqXTXsEHqq84z8PdQuRsiXxfBwDdUKWm7pG7S98iLkUMXNceN7)",
+      "trader-1: Swap sell 0.5 SOL demanding at least 80 scUSDC (slippage guard, expected rejection): IOC order failed to meet minimum fill requirements.  / custom program error: 0xf (5Hq8xvXPzfGXyTiGKhz3Dp6kQpWZt3NZ57qCUE6KwpS5671BgYLc2XZjV3uGPDsDYKnfdkddmrnGwBYK5PT1T6aB)",
+      "trader-1: PlaceLimitOrder without a seat: Provided owner is not allowed (5XQfp9BbeX54Bu7a3VYLZoJcSxYxECfNUJBQn2LNfoaQH1K5V1zwWdfjZMygmZHyAKp9Y426nfHwTNiiWn5ryLB6)",
+      "trader-1: PlaceLimitOrder while the seat is NotApproved: custom program error: 0x15 (57ccPLiCTp247injiKzGMhDeZRKpW8gHMKga435YHa3bxH9jV9AMiL4XSNtJoh1r8zdmeCDBHodW4oDGfCNxSQod)",
+      "trader-1: PostOnly ask at 147.00 with rejectPostOnly (would cross the bids, expected rejection): custom program error: 0xf (59p3QewXx87kXEuUXMLdjjCLLP9P79s9YKfqCY2M7PcLyqJBzLjam5cPCGWwp2pxrY9Hm4ixjuEMpQf44eaF4ezm)"
+    ],
+    "ui_check": "Driven in headless Chromium at 320 px wide with an injected Wallet Standard test wallet (tests/devnet/wallet_click.py phoenix) against the same build served locally. The run read the book (bids 149.00 down to 147.50, asks 150.50 up to 152.50), connected, sold 0.3 SOL into the bids (quote 44.6553 scUSDC) and bought SOL with 10 scUSDC (0.066 SOL from the 150.50 ask). A zero amount and an amount larger than the book were refused in the app. The seat was requested in the app on the first run and approved by tests/devnet/phoenix-approve-seats.mjs, the same script the phoenix-seat-approver workflow runs. The app then placed a 0.05 SOL bid at 146.25, had a post-only bid at 151.00 refused by simulation (PostOnly order crosses the book - order rejected), placed a limit bid at 151.00 that took 0.01 SOL from the 150.50 ask, and rested a 0.04 SOL ask at 150.40. It reduced the bid by half. The market maker's script then bought the 150.40 ask, which left 6.016 scUSDC free on the seat (makers pay no fee). The app withdrew it, placed and cancelled an ask at 155.00, cancelled all, and refused a second cancel-all. scrollWidth stayed at 320 and the only console error was the local server's missing /favicon.ico.",
+    "limits": "The program also has these, which the app does not use: deposit-only trading (the *WithFreeFunds instruction family and DepositFunds), PlaceMultiplePostOnlyOrders (used by the market maker's script), CancelUpTo, order expiry by slot or timestamp, EvictSeat, ForceCancelOrders, NameSuccessor and ClaimAuthority, and ChangeFeeRecipient. The seat approval is a scheduled GitHub Actions job, so a new seat can take 15 to 30 minutes. On this branch the upstream Rust integration tests are not run, because their dev-dependencies are pinned to Solana 1.14.",
+    "functional": "full",
+    "functional_evidence": "The program is deployed and matches the build at the pinned commit. A SOL/scUSDC market was created and activated, two seats were approved, and the market maker posted a 5 + 5 ladder. A script then ran IOC buys and sells, a crossing limit order, reduce, cancel by id, cancel all, withdraw, a maker fill and CollectFees (0.44355 scUSDC), plus six expected on-chain rejections. Every app action ran from the app at 320 px."
   }
 ]

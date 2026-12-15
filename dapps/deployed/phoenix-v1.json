@@ -1,0 +1,180 @@
+{
+ "slug": "phoenix-v1",
+ "cluster": "devnet",
+ "program": "phoenix",
+ "idl": "https://github.com/Blockchains/phoenix-v1/blob/6aba63f4eec7d44febf97657aac88198422646fa/idl/phoenix_v1.json",
+ "devnet": "BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym",
+ "programs": {
+  "phoenix": "BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym"
+ },
+ "steps": [
+  {
+   "cmd": "cargo-build-sbf --tools-version v1.54 --arch v3 --features solcollege-devnet (Solana CLI 3.1.10, platform-tools v1.54)",
+   "exit": 0,
+   "tail": [
+    "phoenix.so 1113576 bytes sha256 53782ef0c25775f1ec49cdcb9e997e333b2723dcc5adc9a25a5ad058598020ec"
+   ]
+  },
+  {
+   "cmd": "solana program deploy phoenix.so --program-id <phoenix keypair> -u devnet (Solana CLI 4.1.2; Devnet rejects new SBPF v0-v2 programs under SIMD-0500)",
+   "exit": 0,
+   "tail": [
+    "Program Id: BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym",
+    "Signature: 4HUxFDc3yDcagrnDwxqoxLnFYQV8ts843jaQe27ZGUVqs9uGqv375vDyy6wQmjgtBQb81u9z9WXdB7jKZSohk8pq"
+   ]
+  }
+ ],
+ "accounts": {
+  "program": "BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym",
+  "log_authority": "2xEPHXwoaKsfX7hh75rX2UP46WFUS93geAXcxBVEb2aQ",
+  "market_sol_scusdc": "58esNamVq5WCr3XiJhpT3JvKGfWYqA7exL2vW6CG1tNN",
+  "market": "58esNamVq5WCr3XiJhpT3JvKGfWYqA7exL2vW6CG1tNN",
+  "base_mint_wsol": "So11111111111111111111111111111111111111112",
+  "quote_mint_scusdc": "8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb",
+  "base_vault": "HK7FjEjtSXYzHu7hZVN6nri5iZBLKtCrrCJbPscQ4XTU",
+  "quote_vault": "8LTZXy1agm3n6xc6dcpXK3LVtZ15UuP9eaHXh5Rq4p9A",
+  "market_authority": "G3aPkKeH2usJM3M3Fa3RFfJF7oet79L3bzsw7SEZvV7g",
+  "fee_collector": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv",
+  "market_maker": "Gixe5af16RtSSSnThVkZWy8tjoHiB2sHkinq2AERJaH5",
+  "trader_1": "GLK2tnwwDiqrXQGp3Qvx3kVHXefWTqnVeQ1goBUatfur",
+  "ui_tester": "4LhhWJvhvfsKwvmPK3S4BtRNVCDsvzrSMcYtFgXmLgz5",
+  "program_data": "77UYsunShBhiqX5wQaaWafFG9E2ciRAG1fGqrUNh85V3",
+  "upgrade_authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+ },
+ "sigs": [
+  {
+   "label": "First deploy: an SBPF v3 build on upstream solana-program 1.14.9 (1,115,648 bytes). It loads, but every CPI fails with invalid program argument, so InitializeMarket could not create its vaults",
+   "sig": "2VMdri72nKBbB3bdxYrnuD55kRZouGZataJSCvhP3NsrdVsnDosMX38bwucCXd7sK6QEyS4hHLfXQs4wn8kUeqWc"
+  },
+  {
+   "label": "Upgrade to the solana-program 1.18.26 build (1113576 bytes, SBPF v3, sha256 53782ef0…), the one that runs everything below",
+   "sig": "4HUxFDc3yDcagrnDwxqoxLnFYQV8ts843jaQe27ZGUVqs9uGqv375vDyy6wQmjgtBQb81u9z9WXdB7jKZSohk8pq"
+  },
+  {
+   "label": "fund market authority 2 SOL, market maker 22 SOL + 6,000 scUSDC, trader-1 4 SOL + 600 scUSDC, ui-tester 1.5 SOL",
+   "sig": "eiF4ouiggvXx5kZH1VWyycm4BM822qhEd8R8kSCqRJ1oM7PEtVw9atx81obfZZ3wFLv5btJ9yFvkW3DsJx6p983"
+  },
+  {
+   "label": "InitializeMarket SOL/scUSDC: 512 bids, 512 asks, 128 seats; base lot 0.001 SOL, quote lot 0.00001 scUSDC, tick 0.01 scUSDC, taker fee 10 bps (market 58esNamVq5WCr3XiJhpT3JvKGfWYqA7exL2vW6CG1tNN, rent 0.2190604 SOL)",
+   "sig": "5WSJc5ugSYPwhpx4243uktLSKSdokf6n5pGQw2qzKcSsyFf4AnCXJHdeCDTZcJ3cEuM7XCSdJHEaC1jQZxsGAbyy"
+  },
+  {
+   "label": "ChangeMarketStatus -> Active",
+   "sig": "64sTNenTtdtvtf48Kuurv5MeLtx1cPH6S35uHqHp7bFDBox7gbqNVz8gPgx4mqNGsN3ctmw11Az2qLPQBSZKEfk"
+  },
+  {
+   "label": "market maker: RequestSeat (status NotApproved)",
+   "sig": "2vHcwHHFtdC1mtBFtQbUadw7A64jM2gVdM1SwJ3Eu11U8oyiqowgPgqzRFDUQ9Zh5DQC6ed8c9FzWJEv8YTYsR7J"
+  },
+  {
+   "label": "market authority: ChangeSeatStatus market maker -> Approved",
+   "sig": "5Pd3ceunDoUKQbkApi1KANHxCtBmrn8PuGECB2Z4oDVjETQD2tQMNw4K1LUpATRPSjvAhHtv3pa7JaAR24bpni4X"
+  },
+  {
+   "label": "market maker: wrap 10.5 SOL and PlaceMultiplePostOnlyOrders: 5 bids 147.50-149.50 and 5 asks 150.50-152.50, 2 SOL each",
+   "sig": "3cyBckeahkRyKnTvKcFYkQBzWKSXaZ5ZeBEdeeyJ7VZB37AQt5jsWoAYtKqgrPKVffKJ7Zsp2mYjJ2QS8nnHer31"
+  },
+  {
+   "label": "trader-1: Swap buy SOL with 100 scUSDC (IOC, quote budget, min 0.6 SOL)",
+   "sig": "2pufFjLvHvRzmX8GTpB3Args6vsQtMSUx6obyZMFkwMW7xyzY5ECitHkH9utC1bWUZuXqRvoaxktCj2LAwWZ7KGD"
+  },
+  {
+   "label": "trader-1: Swap sell 0.5 SOL (IOC, min 74 scUSDC)",
+   "sig": "qeaXC6av2K2LCEypFaANtX78b38QdFvkk9W1tidgvmBoufyNhNiGnfCWgfV6EBJd7s9GzMGjSV4XxK2rvLRFZKZ"
+  },
+  {
+   "label": "market authority: RequestSeatAuthorized for trader-1 (the authority pays the seat rent; the seat still starts NotApproved)",
+   "sig": "4bvDKNzHg44GohKDQZiyfD15YRn3fywnuK1CUhp3w3D5VjbM4FZNtxXK37ymvynRm8HHmHipLE9ZUZMgmmr8hpvN"
+  },
+  {
+   "label": "market authority: ChangeSeatStatus trader-1 -> Approved",
+   "sig": "2Mvs2WXXxomC2EJDhxmQ7QPrR3asACeJmP59dJ7eEwjQEp9387miWGiiPVfN9ZBTyrv8GL3jpNfUoBPUBSwv1d3x"
+  },
+  {
+   "label": "trader-1: PlaceLimitOrder bid 1 SOL at 146.00 (rests below the book)",
+   "sig": "67aBKB22RLieNXsF45AWQqR4yGuyhMns1f8MPtvYyM35yMTHtzySTzJm1Nx5LdcoTazzeSEUsfqU2DCMoXnZGcvV"
+  },
+  {
+   "label": "trader-1: PlaceLimitOrder ask 3 SOL at 149.20: takes the 1.5 SOL left on the 149.50 bid, rests 1.5 SOL at 149.20",
+   "sig": "BqrYrKu5uyhGXs7ryVUcnsd5cBWerMBfoXhVfK4AvqiMVQEGwhvFvrhko8wJeokmDeF32szFw3TnEemKddLNK3H"
+  },
+  {
+   "label": "trader-1: ReduceOrder ask at 149.20 by 0.4 SOL",
+   "sig": "3Zp2nPKHTGHDwdGF9oFvq9BrcHZsTMFf2Bdi7GX1UFm3t2aUJzvzMYFxtSdAkbLqHuhv2kHXS8R71PViWX4BFMoc"
+  },
+  {
+   "label": "trader-1: CancelMultipleOrdersById the 146.00 bid",
+   "sig": "23t1bdpy58VfFFRAxZh2bWLb1Yuj2UHL81oTNU3PLT2S8mr5ek5fUZJm6WV5pxsjzh4KaF3YAmqtvcWeVciBZkJY"
+  },
+  {
+   "label": "market maker: Swap buy 0.3 SOL from the 149.20 ask (IOC base size, max price 150)",
+   "sig": "J2F2ZSR83EMRxZ9oAY5RNBLEYC1k3vmAE3d6nYzBBega6vknybrjoFQRzWiGBJPHVpenbGU2NkaUP4Zeb3rmcgU"
+  },
+  {
+   "label": "trader-1: CancelAllOrders",
+   "sig": "5sD96AteNTGnYTJ9vzdEcoNahpxsQpE758zpPYcXFFskFtdsTTb2V1niNp7kj9nEybaKhkXedXJZ2bLdinQe4ASk"
+  },
+  {
+   "label": "trader-1: WithdrawFunds (all free base and quote back to the wallet)",
+   "sig": "52qaJYYbST3iGsqM8cNFDQKCfWDFvrjc1JYtbA3LDHr6QmwnUqkSbvaJFugweegWNusUiPCXgqTFR7v3p7sjRQAh"
+  },
+  {
+   "label": "market maker: WithdrawFunds (fills credited to the seat)",
+   "sig": "26kP8LTVwZGN1szw2Msx2dZ7tEbxGAapQvCpBpjnBqQrDAcUGWVbGBJgHkYENnDQd7JJ4ajQ3vSYxuG8wBQ3tgML"
+  },
+  {
+   "label": "CollectFees to the fee collector's scUSDC account",
+   "sig": "2cwvvXpDwLfAweGAGYEvtrJ6qNXQML2rWt4djhHvneUmhTcPfLYpTP4re8aMCyeKkkNHio1MGqzuQrgYjdeHbctV"
+  },
+  {
+   "label": "market maker: Swap buy 0.04 SOL up to 150.4 (fills resting asks at or below that price)",
+   "sig": "48gFMBG312LBNVqpVTA7j63WpF5XpbMWDbEiCSyVzgR5XXRdayfypd2qQc6C9BjyqG4ufhAUGW12W9ykjKMATdsB"
+  },
+  {
+   "label": "market maker: CancelAllOrders and WithdrawFunds before re-quoting",
+   "sig": "5G3mdzCmiBq6ELS5je5iKdM11YdP6abZFpKX4qHEmuA4ioVqzo6cYBXgxJ5R3fY6bzWEdJXJzz93yT2cvdeShqg9"
+  },
+  {
+   "label": "swap sell 0.3 SOL (in the app)",
+   "sig": "5hAgyqhXhx2QrmEZJsD7TbxRaT3mciy1BkUzJhBs2MyhqqTPFfkMQoh2QMx3Eb4b8PqWMffVV9oTNqRqgsMjFfBW"
+  },
+  {
+   "label": "swap buy SOL with 10 scUSDC (in the app)",
+   "sig": "625jdcc2Ayvo8QEVUaM6j6K1xN3tt5zPe8r4fjxmUNgCASSSGVTg8v8RKJZ7MYndZ5ed43Tudzq3qy6E7xj8AWTx"
+  },
+  {
+   "label": "place bid 0.05 SOL at 146.25 (in the app)",
+   "sig": "VSnKKNYHiFNr7iifobELNgnuV87cNCqHGjw2Leaa9mnB2scRJCqTavReXJPp5cm6ds9ab8yoMmWX9Dpg7qYPU4h"
+  },
+  {
+   "label": "limit bid 0.01 at 151 crosses and takes (in the app)",
+   "sig": "2ygSMaq8Zn1X6WULVF7y5euVrNijpzHqPYUWdfHvTp1jNWnvxU7vLZFUpCd85kHyanEMcwb8TbVmknVGRqNhU2mG"
+  },
+  {
+   "label": "place ask 0.04 SOL at 150.40 inside the spread (in the app)",
+   "sig": "3Mo8eiRcvWZo8xnr9dyxLoBEJSfMxHCziN5iUV9DaieDkJSkwEGCtm1nCFu6Rd3TLUPbGWnB9guFmiLAxxA5ydEa"
+  },
+  {
+   "label": "reduce bid by half (in the app)",
+   "sig": "4AQHeNh584rhioK584bwrho9NgmM1j5QvYBjW38d3awh2ASnFXaH9D2ZEpLbtuxwDYb9iYG3euqHNQx4MKaAH7uq"
+  },
+  {
+   "label": "withdraw free funds (in the app)",
+   "sig": "2zDPSriQqPoanBYiYw9VoSat4yWSFDZb1D2r1fXBpW6VsUrZKfaroV8VG1FgAfgUTmwF15Ltsx7N3bQZcXxTmdvN"
+  },
+  {
+   "label": "place ask 0.02 SOL at 155 (in the app)",
+   "sig": "4pm5i8585M59r1b6V13weprab7JA98GCr3Wk1gSgFbL71mopYxUsUm1uTfbkUB9B4D1dAEnRVgRENUMLWRsoKPeX"
+  },
+  {
+   "label": "cancel one order (in the app)",
+   "sig": "3Lsb2s8rBqRQCLVDwqAAvsM5qsw5PwRCDwN6BqgnqSjZi3oSetd6M6esP4tH6DWXpstuByj7aLATcRxDSzwRkc7B"
+  },
+  {
+   "label": "cancel all orders (in the app)",
+   "sig": "55ymHvQPj5reN5BixCYsSF1kxhYpCP8NAi3fqx7jiHCgFQt6U5PukLFikfFVQ4FFHY1mba4g2Qt69RPxq1bLtk7s"
+  }
+ ],
+ "verified": "2026-12-15",
+ "mainnet": null
+}

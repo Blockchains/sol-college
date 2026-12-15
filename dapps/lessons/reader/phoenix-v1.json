@@ -1,0 +1,152 @@
+{
+ "learn": [
+  "Explain how a Phoenix market stores two order books and a trader table in one account, and why that removes the crank.",
+  "Convert UI prices and sizes into ticks and lots and predict what a taker pays after the fee.",
+  "Request a seat, rest and manage orders, and withdraw maker proceeds on Devnet.",
+  "Read Phoenix's error codes and log lines from real failed transactions."
+ ],
+ "prereqs": [
+  "Raydium CPMM or CLMM lesson: vaults, wrapped SOL and slippage floors.",
+  "Associated token accounts and PDAs."
+ ],
+ "know": "A market board where sellers pin up asks and buyers pin up bids. A buyer who accepts the cheapest ask is filled on the spot, and the seller's money is put straight into the seller's pigeonhole at the market, ready to collect.",
+ "concepts": [
+  {
+   "h": "Ticks and lots",
+   "body": [
+    "Phoenix never stores decimals. Size is counted in base lots (0.001 SOL here), price in ticks (0.01 scUSDC here), and money in quote lots (0.00001 scUSDC). The market checks at creation that 1 base lot at 1 tick is a whole number of quote lots."
+   ]
+  },
+  {
+   "h": "One account, three trees",
+   "body": [
+    "The market account holds bids and asks as red-black trees keyed by (price, sequence number), giving price-time priority, and a third tree mapping each trader to their free and locked base and quote lots. Its size is fixed when the market is created."
+   ]
+  },
+  {
+   "h": "Takers and makers",
+   "body": [
+    "Swap is IOC-only and needs no seat; tokens move between your ATAs and the vaults in the same instruction. Resting orders need an approved seat because a resting order and its later proceeds live in the trader tree."
+   ]
+  },
+  {
+   "h": "Fees",
+   "body": [
+    "Only takers pay, in quote lots, rounded up. A buy's budget is effectively divided by (1 + fee) and a sell's proceeds multiplied by (1 − fee)."
+   ]
+  },
+  {
+   "h": "Market status",
+   "body": [
+    "New markets start PostOnly, so makers can build a book before anyone can cross it. Active allows everything; Paused and Closed only allow reductions and withdrawals."
+   ]
+  }
+ ],
+ "walk_intro": [
+  "Excerpts are from the Sol.College fork at the commit deployed to devnet. The devnet build changes the program id and log authority behind the `solcollege-devnet` feature, and moves to solana-program 1.18.26 so that an SBPF v3 build can make CPIs. Matching code is upstream's."
+ ],
+ "walk": [
+  {
+   "h": "Swap is IOC-only and seatless",
+   "path": "src/program/processor/new_order.rs",
+   "a": 148,
+   "b": 166,
+   "body": [
+    "`process_swap` loads the market for crossing only, refuses a seat account, refuses anything that is not IOC or FOK, and refuses packets that use deposited funds."
+   ],
+   "after": [
+    "This is why the app's swap card works before you have a seat."
+   ],
+   "code": "    let new_order_context = NewOrderContext::load_cross_only(market_context, accounts, false)?;\n    let mut order_packet = decode_order_packet(data).ok_or_else(|| {\n        phoenix_log!(\"Failed to decode order packet\");\n        ProgramError::InvalidInstructionData\n    })?;\n    assert_with_msg(\n        new_order_context.seat_option.is_none(),\n        ProgramError::InvalidInstructionData,\n        \"Too many accounts\",\n    )?;\n    assert_with_msg(\n        order_packet.is_take_only(),\n        ProgramError::InvalidInstructionData,\n        \"Order type must be IOC or FOK\",\n    )?;\n    assert_with_msg(\n        !order_packet.no_deposit_or_withdrawal(),\n        ProgramError::InvalidInstructionData,\n        \"Instruction does not allow using deposited funds\","
+  },
+  {
+   "h": "The taker fee is rounded up",
+   "path": "src/state/markets/fifo.rs",
+   "a": 604,
+   "b": 611,
+   "body": [
+    "The fee in adjusted quote lots is `ceil(size × bps / 10,000)`. On trader-1's 100 scUSDC buy that came to 0.09979 scUSDC."
+   ],
+   "after": [
+    "The buy-side budget adjustment just below divides by (1 + fee) with u128 arithmetic to avoid precision loss."
+   ],
+   "code": "    #[inline]\n    /// Round up the fee to the nearest adjusted quote lot\n    fn compute_fee(&self, size_in_adjusted_quote_lots: AdjustedQuoteLots) -> AdjustedQuoteLots {\n        AdjustedQuoteLots::new(\n            ((size_in_adjusted_quote_lots.as_u128() * self.taker_fee_bps as u128 + 10000 - 1)\n                / 10000) as u64,\n        )\n    }"
+  },
+  {
+   "h": "PostOnly: reject or amend",
+   "path": "src/state/markets/fifo.rs",
+   "a": 837,
+   "b": 846,
+   "body": [
+    "Before resting, a post-only order checks whether it would cross. With `reject_post_only` it returns None (NewOrderError 0xf); otherwise it moves one tick away from the opposite best price."
+   ],
+   "after": [
+    "The app's Post only checkbox sends rejectPostOnly: true, and the rejection shows in the status line from simulation."
+   ],
+   "code": "            // Handle cases where PostOnly order would cross the book\n            if let Some(ticks) = self.check_for_cross(\n                side,\n                *price_in_ticks,\n                current_slot,\n                current_unix_timestamp,\n                record_event_fn,\n            ) {\n                if *reject_post_only {\n                    phoenix_log!(\"PostOnly order crosses the book - order rejected\");"
+  },
+  {
+   "h": "Seats must be approved",
+   "path": "src/program/validation/checkers/phoenix_checkers.rs",
+   "a": 205,
+   "b": 214,
+   "body": [
+    "Every instruction that rests orders loads the seat and asserts `Approved`, otherwise InvalidSeatStatus (0x15)."
+   ],
+   "after": [
+    "ChangeSeatStatus to Approved also inserts the trader into the market's trader tree, which is the scarce resource the authority is guarding."
+   ],
+   "code": "            ProgramError::InvalidAccountData,\n            \"Invalid market for seat\",\n        )?;\n        let seat_status = SeatApprovalStatus::from(seat.approval_status);\n        if approved {\n            assert_with_msg(\n                matches!(seat_status, SeatApprovalStatus::Approved),\n                PhoenixError::InvalidSeatStatus,\n                \"Seat must be approved\",\n            )?;"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Old solana-program on a new runtime.",
+   "body": "Devnet only accepts SBPF v3 deployments now. An SBPF v3 build on solana-program 1.14 deploys, but every CPI fails with `invalid program argument`, because 1.14 passes a Rust `Vec` whose layout newer compilers changed. Upgrade to 1.16+ (StableInstruction)."
+  },
+  {
+   "t": "Calling IOC on a new market.",
+   "body": "New markets start PostOnly: `FOK and IOC orders are not allowed, market status is PostOnly`. The authority must activate them."
+  },
+  {
+   "t": "Crossing your own order.",
+   "body": "With SelfTradeBehavior::CancelProvide, a limit bid above your own ask cancels the ask rather than trading. Expect free funds, not a fill."
+  },
+  {
+   "t": "Forgetting to withdraw.",
+   "body": "Maker proceeds and self-trade cancels sit as free lots on the market until WithdrawFunds; your wallet balance does not change when your order fills."
+  },
+  {
+   "t": "Wrapped SOL accounts.",
+   "body": "Sells and asks need SOL wrapped into a WSOL ATA first; the app wraps the exact amount and closes the WSOL account at the end of each transaction."
+  }
+ ],
+ "exercise": {
+  "h": "trade as taker and maker",
+  "steps": [
+   "Get devnet SOL from faucet.solana.com and connect on the dApp page.",
+   "Sell 0.1 SOL with Swap and note the quote and the received amount.",
+   "Request a seat and wait for approval.",
+   "Rest a small ask inside the spread, wait for it to fill (or ask a classmate to buy it), and withdraw the free scUSDC.",
+   "Place a post-only bid above the best ask and read the refusal."
+  ]
+ },
+ "check": [
+  {
+   "q": "Why does a Phoenix fill not need a crank?",
+   "a": "The taker's instruction updates the makers' trader state inside the same market account, so makers are credited at once; there is no event queue to process."
+  },
+  {
+   "q": "Why can a wallet without a seat still trade?",
+   "a": "Swap is IOC-only and settles against the wallet's token accounts in the same instruction, so nothing is stored for that trader."
+  },
+  {
+   "q": "What does 0x15 mean on PlaceLimitOrder?",
+   "a": "InvalidSeatStatus: the seat exists but is not Approved."
+  },
+  {
+   "q": "Who pays the fee, and in which token?",
+   "a": "Only the taker, in quote lots, rounded up."
+  }
+ ]
+}
