@@ -33,7 +33,7 @@ def rpc(body):
     for i in range(8):
         try:
             r = urllib.request.urlopen(urllib.request.Request(RPC, body, {'content-type': 'application/json'}), timeout=40).read()
-            if b'429' in r and b'error' in r: raise RuntimeError('rate limited')  # public RPC throttle: back off and retry
+            if r[:200].find(b'"error"') >= 0 and b'429' in r[:300]: raise RuntimeError('rate limited')  # public RPC throttle: back off and retry (only the JSON-RPC error head, not base64 account data)
             return r
         except Exception: time.sleep(1 + i)
     raise RuntimeError('rpc failed')
@@ -292,6 +292,61 @@ def run(pg):
         log(step='positions_after', text=pg.get_by_test_id('positions').inner_text()[:200], orders=pg.get_by_test_id('orders').inner_text()[:200])
         pg.get_by_label('Limit order SOL amount').fill('0.01'); pg.get_by_label('Limit order price').fill('100'); act('reject_sell_order_below_market_via_ui (client-side guard)', 'Place limit order')
         log(step='pool_after', price=pg.get_by_test_id('price').inner_text(), tick=pg.get_by_test_id('tick').inner_text(), scroll_width=sw())
+    elif app == 'phoenix':
+        # Phoenix (Sol.College devnet deployment): swap both ways, guards, request a seat, approval by the market-authority job,
+        # bid + ask + post-only rejection + crossing limit, reduce, cancel, a resting ask filled by the market maker, withdraw, cancel all
+        import subprocess
+        SCRIPTS = os.environ.get('PHX_SCRIPTS', '/workspace/sol-college/phoenix/phoenix-v1/solcollege-devnet/scripts')
+        sw = lambda: pg.evaluate('[document.documentElement.scrollWidth, document.documentElement.clientWidth]')
+        def connect_ui():
+            pg.get_by_role('button', name='Connect Wallet').click(); pg.wait_for_timeout(800)
+            pg.get_by_role('button', name=re.compile('Phantom')).last.click(); pump(pg, 7000)
+        pg.goto(base, wait_until='domcontentloaded'); pump(pg, 7000)
+        log(step='market_loaded', best_bid=pg.get_by_test_id('best-bid').inner_text(), best_ask=pg.get_by_test_id('best-ask').inner_text(), book=pg.get_by_test_id('book').inner_text().split('\n')[:20], scroll_width=sw())
+        connect_ui()
+        log(step='connected', connected=pg.get_by_test_id('wallet').inner_text().replace('\n', '').strip() == ADDR, sol=pg.get_by_test_id('bal-sol').inner_text(), usdc=pg.get_by_test_id('bal-usdc').inner_text(), seat=pg.get_by_test_id('seat-status').inner_text())
+        def act(label, button):
+            stx = lambda: pg.get_by_test_id('status').inner_text()
+            n = len(SENT); prev = stx(); (pg.get_by_role('button', name=button) if isinstance(button, (str, re.Pattern)) else button).click(); st = ''
+            for _ in range(75):
+                pump(pg, 1000); st = stx()
+                if st == prev: continue
+                if ' confirmed' in st or 'failed' in st or 'Enter ' in st or 'Not enough' in st or 'Nothing ' in st or 'no open' in st: break
+            sigs = re.findall(r'/tx/(\w+)', pg.get_by_test_id('status').inner_html())
+            log(step=label, status=st[:300], sig=sigs[0] if sigs and 'confirmed' in st else None, sent=sigs_new(n)); pump(pg, 3000)
+        swap = re.compile(r'^Swap \(1%')
+        pg.get_by_label('Swap amount').fill('0.3'); pump(pg, 1500); log(step='quote_sell_0.3_SOL', quote=pg.get_by_test_id('quote').inner_text()); act('swap_sell_0.3_SOL_via_ui', swap)
+        pg.get_by_role('button', name='Buy SOL', exact=True).click(); pg.get_by_label('Swap amount').fill('10'); pump(pg, 1500); log(step='quote_buy_with_10_scUSDC', quote=pg.get_by_test_id('quote').inner_text()); act('swap_buy_SOL_with_10_scUSDC_via_ui', swap)
+        pg.get_by_label('Swap amount').fill('0'); act('reject_zero_amount_via_ui (client-side guard)', swap)
+        pg.get_by_label('Swap amount').fill('100000'); act('reject_amount_beyond_book_via_ui (client-side guard)', swap)
+        if pg.get_by_role('button', name='Request a seat').is_visible(): act('request_seat_via_ui', 'Request a seat')
+        else: log(step='seat_already_exists', seat=pg.get_by_test_id('seat-status').inner_text())
+        log(step='seat_after_request', seat=pg.get_by_test_id('seat-status').inner_text())
+        out = subprocess.run(['node', os.environ['PHX_APPROVER'], os.path.expanduser('~/.config/solcollege-phoenix/market-authority.json')], cwd=os.path.dirname(os.environ['PHX_APPROVER']), capture_output=True, text=True)
+        log(step='market_authority_job_approves_pending_seats', result=[json.loads(x) for x in out.stdout.strip().splitlines() if x.startswith('{')], err=out.stderr[-300:])
+        pump(pg, 17000)
+        log(step='seat_after_approval', seat=pg.get_by_test_id('seat-status').inner_text(), order_card_visible=pg.locator('#order-card').is_visible())
+        def order(side, price, size, post=False):
+            pg.get_by_role('button', name=re.compile('^Bid' if side == 'bid' else '^Ask')).click()
+            pg.get_by_label('Limit price').fill(price); pg.get_by_label('Limit size').fill(size)
+            cb = pg.locator('#lo-post'); (cb.check() if post else cb.uncheck()); pump(pg, 500)
+            log(step=f'lo_quote_{side}_{price}', quote=pg.get_by_test_id('lo-quote').inner_text())
+        order('bid', '146.25', '0.05'); act('place_bid_0.05_SOL_at_146.25_via_ui', 'Place limit order')
+        order('bid', '151.00', '0.01', post=True); act('post_only_bid_that_would_cross_rejected_via_ui (on-chain check, simulated)', 'Place limit order')
+        order('bid', '151.00', '0.01'); act('limit_bid_0.01_at_151_crosses_and_takes_via_ui', 'Place limit order')
+        order('ask', '150.40', '0.04'); act('place_ask_0.04_SOL_at_150.40_inside_the_spread_via_ui', 'Place limit order')
+        log(step='orders_listed', text=pg.get_by_test_id('orders').inner_text()[:500])
+        act('reduce_bid_by_half_via_ui', pg.get_by_role('button', name='Reduce by half').first)
+        r = subprocess.run(['node', 'bootstrap.mjs', 'take', '150.40', '0.04'], cwd=SCRIPTS, capture_output=True, text=True).stdout.strip().splitlines()
+        log(step='market_maker_fills_the_150.40_ask', result=[json.loads(x) for x in r if x.startswith('{')][-1:])
+        pump(pg, 17000)
+        log(step='funds_after_fill', free_sol=pg.get_by_test_id('free-sol').inner_text(), free_usdc=pg.get_by_test_id('free-usdc').inner_text(), orders=pg.get_by_test_id('orders').inner_text()[:300])
+        act('withdraw_free_funds_via_ui', 'Withdraw free funds')
+        order('ask', '155.00', '0.02'); act('place_ask_0.02_SOL_at_155_via_ui', 'Place limit order')
+        act('cancel_one_order_via_ui', pg.get_by_role('button', name='Cancel', exact=True).last)
+        act('cancel_all_orders_via_ui', 'Cancel all orders')
+        act('cancel_all_with_no_orders_rejected_via_ui (client-side guard)', 'Cancel all orders')
+        log(step='after', orders=pg.get_by_test_id('orders').inner_text()[:200], sol=pg.get_by_test_id('bal-sol').inner_text(), usdc=pg.get_by_test_id('bal-usdc').inner_text(), best_bid=pg.get_by_test_id('best-bid').inner_text(), best_ask=pg.get_by_test_id('best-ask').inner_text(), scroll_width=sw())
     elif app == 'meteora':
         # Meteora DAMM v2 (Sol.College devnet deployment): swap both ways, open a position, add to it, claim fees, remove part then all (closes the position), client-side guards
         pg.goto(base, wait_until='domcontentloaded'); pump(pg, 6000)

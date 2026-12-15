@@ -1,0 +1,25 @@
+name: phoenix-seat-approver
+# Approves pending seat requests on the Sol.College Phoenix devnet market (dapps/deployed/phoenix-v1.json).
+# The secret is a devnet-only key that is the market authority of that one market and holds no mainnet funds.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phoenix-seat-approver
+  cancel-in-progress: false
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm i --no-save --no-audit --no-fund @solana/web3.js@1.98.4
+      - run: node tests/devnet/phoenix-approve-seats.mjs
+        env:
+          PHOENIX_DEVNET_MARKET_AUTHORITY: ${{ secrets.PHOENIX_DEVNET_MARKET_AUTHORITY }}

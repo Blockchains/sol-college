@@ -1,0 +1,459 @@
+{
+ "title": "Phoenix: a fully on-chain limit order book on Devnet",
+ "summary": "Deploy Ellipsis Labs' Phoenix order book to Devnet, create and activate a SOL/scUSDC market, approve seats and post a maker ladder. Then, from a browser app built on the program's own instruction builders, swap against the book, request a seat, rest bids and asks, reduce and cancel them, and withdraw the proceeds of a maker fill.",
+ "what": "Phoenix (`phoenix-v1`, now called Phoenix Legacy upstream) is Ellipsis Labs' central limit order book (CLOB), one of the most-starred Solana DEX programs (284 GitHub stars on 2026-12-15). Unlike an AMM there is no curve: makers rest bids and asks at prices they choose, and takers trade against the best ones. Unlike Serum or OpenBook v1, a trade settles inside the taker's own instruction. There is no event queue and no crank, and a maker's proceeds are credited to their seat on the market straight away. The whole market (header, both sides of the book and every trader's balances) lives in one account, so one instruction can match, fill and settle.",
+ "app_note": "This is a static Vite + TypeScript app in the fork (`solcollege-devnet/app`). Phoenix's TypeScript SDK hard-codes the mainnet program id in its helper class, so the app calls the SDK's generated instruction builders directly and passes Sol.College's program id and log-authority PDA in. The book is decoded from the market account with the SDK's `deserializeMarketData`. Market-authority instructions (initialize, activate, approve a seat, collect fees) are not in the SDK; `lib/phoenix.mjs` encodes them from `src/program/instruction.rs`.",
+ "try_steps": [
+  {
+   "do": "Get about 0.5 Devnet SOL in Phantom (Settings → Developer Settings → Testnet Mode → Solana Devnet; faucet.solana.com). Open [the app](/dapps/phoenix-v1/).",
+   "see": "The **SOL / scUSDC market** card shows the best bid and ask (the market maker quotes 147.50–149.50 and 150.50–152.50, 2 SOL a level), the spread, `0.1% of the quote, paid by the taker`, and the book, with asks in red above the bids in green."
+  },
+  {
+   "do": "Press **Connect Wallet** and pick your wallet.",
+   "see": "Your SOL and scUSDC balances appear, then the Swap and Your seat cards."
+  },
+  {
+   "do": "Swap: leave **Sell SOL** selected and type `0.3`.",
+   "see": "The quote walks the bids: about 44.66 scUSDC at a worst price of 149.00, with a floor 1% lower. Press **Swap**: the status line links the transaction, and your scUSDC balance rises by the amount the program actually paid."
+  },
+  {
+   "do": "Pick **Buy SOL** and type `10`.",
+   "see": "About 0.066 SOL from the 150.50 ask. Phoenix takes the 0.1% fee from the quote side, so 10 scUSDC buys 10 / 1.001 worth of SOL."
+  },
+  {
+   "do": "Press **Request a seat**.",
+   "see": "The seat card reads `Requested, waiting for the market authority to approve it.` The `phoenix-seat-approver` workflow (every 15 minutes) approves it. After that the Limit order and Funds cards appear."
+  },
+  {
+   "do": "Limit order: **Bid**, price `146.25`, size `0.05`, then **Place limit order**.",
+   "see": "`Locks 7.3125 scUSDC`. The order appears under Your open orders and in the book at 146.25."
+  },
+  {
+   "do": "Tick **Post only**, set **Bid** at `151.00` for `0.01` and place it.",
+   "see": "Refused before your wallet opens: `PostOnly order crosses the book - order rejected`. Untick Post only and place it again: it trades at once against the 150.50 ask, as a taker."
+  },
+  {
+   "do": "Place an **Ask** for `0.04` at a price between the best bid and the best ask (for example `150.40`). Then press **Reduce by half** on your bid.",
+   "see": "Your ask becomes the new best ask. The bid shrinks to 0.025 SOL and the scUSDC it no longer needs comes back to your wallet."
+  },
+  {
+   "do": "Wait for someone to buy your ask (the lab's market maker did it with `node scripts/bootstrap.mjs take 150.40 0.04`).",
+   "see": "The Funds card shows `6.016` scUSDC free: 0.04 × 150.40 with no fee, because makers pay none. Press **Withdraw free funds** to move it to your wallet."
+  },
+  {
+   "do": "Press **Cancel** on an order, then **Cancel all orders**.",
+   "see": "Each cancel returns the locked tokens. A second Cancel all is refused in the app with `You have no open orders.`"
+  }
+ ],
+ "diagram": "program  BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym  (upgrade authority = Sol.College admin BP1uw…)\nlog authority PDA [\"log\"]  2xEPHXwoaKsfX7hh75rX2UP46WFUS93geAXcxBVEb2aQ\n\nmarket  58esNamVq5WCr3XiJhpT3JvKGfWYqA7exL2vW6CG1tNN  (84,944 bytes, owned by the program)\n ├─ MarketHeader (576 B): status, size params, base/quote mints + vaults, lot sizes, tick, authority, fee recipient\n ├─ FIFOMarket<512 bids, 512 asks, 128 seats>\n │    ├─ bids  : red-black tree  (price desc, then order sequence)\n │    ├─ asks  : red-black tree  (price asc,  then order sequence)\n │    └─ traders: red-black tree  pubkey → {base/quote lots free, locked}\n ├─ base vault  PDA [\"vault\", market, WSOL]    HK7FjEjtSXYzHu7hZVN6nri5iZBLKtCrrCJbPscQ4XTU\n └─ quote vault PDA [\"vault\", market, scUSDC]  8LTZXy1agm3n6xc6dcpXK3LVtZ15UuP9eaHXh5Rq4p9A\n\nseat PDA [\"seat\", market, trader]  → NotApproved → (authority) → Approved\n\ntaker: Swap(IOC) ── wallet ATAs ⇄ vaults in one instruction (fee in quote → unclaimed fees)\nmaker: PlaceLimitOrder ── locks tokens; fills credit seat \"free\" lots; WithdrawFunds → wallet",
+ "accounts": [
+  [
+   "Market",
+   "Keypair account owned by the program → `58esNamV…`",
+   "Header plus the whole FIFO book and trader table. Size is fixed by (bids, asks, seats); this one is (512, 512, 128) = 576 + 84,368 bytes, about 0.22 SOL of rent."
+  ],
+  [
+   "Base / quote vault",
+   "`[\"vault\", market, mint]` → `HK7FjEjt…` / `8LTZXy1a…`",
+   "SPL token accounts whose owner is the vault PDA itself; all deposits and payouts move through them."
+  ],
+  [
+   "Seat",
+   "`[\"seat\", market, trader]`",
+   "128 bytes: discriminant, market, trader, approval status (0 NotApproved, 1 Approved, 2 Retired). Needed for resting orders, not for Swap."
+  ],
+  [
+   "Log authority",
+   "`[\"log\"]` → `2xEPHXwo…`",
+   "Signs the self-CPI `Log` instruction that carries fill, place, reduce and fee events, so indexers read events from inner instructions instead of program logs."
+  ],
+  [
+   "Market authority",
+   "`G3aPkKeH…` (devnet-only key)",
+   "Created the market. Changes market status, approves seats and can evict seats or force-cancel orders."
+  ]
+ ],
+ "instructions": [
+  {
+   "name": "`InitializeMarket` (100) and `ChangeMarketStatus` (103): sizes, lots and ticks",
+   "refs": [
+    {
+     "path": "src/program/processor/initialize.rs",
+     "a": 146,
+     "b": 200,
+     "note": "lot/tick rule and vault PDAs"
+    }
+   ],
+   "steps": [
+    "The creator allocates the market account first (system `create_account`, owner = program) with exactly `576 + size_of(FIFOMarket<512,512,128>)` bytes.",
+    "Parameters here: 100,000 quote lots per scUSDC (a quote lot is 10 atoms), 1,000 base lots per SOL (a base lot is 0.001 SOL), and 1,000 quote lots per base unit per tick (a tick is 0.01 scUSDC). The program checks that the tick in quote lots is a multiple of the base lots per unit, so that 1 lot at 1 tick is a whole number of quote lots.",
+    "The program creates both vaults as PDAs. Every market starts `PostOnly`: an IOC before activation failed with `FOK and IOC orders are not allowed, market status is PostOnly` (invalid account data). `ChangeMarketStatus(Active)` opened it."
+   ]
+  },
+  {
+   "name": "`RequestSeat` (14), `RequestSeatAuthorized` (105), `ChangeSeatStatus` (104)",
+   "refs": [
+    {
+     "path": "src/program/processor/manage_seat.rs",
+     "a": 98,
+     "b": 147,
+     "note": "approval inserts the trader"
+    },
+    {
+     "path": "src/program/validation/checkers/phoenix_checkers.rs",
+     "a": 186,
+     "b": 215,
+     "note": "Seat must be approved"
+    }
+   ],
+   "steps": [
+    "`RequestSeat` lets anyone create their seat PDA, paying its rent. `RequestSeatAuthorized` lets the authority create one for a trader. Both start `NotApproved`.",
+    "Placing an order on an unapproved seat failed with custom error 0x15 (`InvalidSeatStatus`, log `Seat must be approved`). Approving from a non-authority key failed with 0x1 (`InvalidMarketAuthority`).",
+    "Approval does more than flip a byte: it inserts the trader into the market's trader tree, which has 128 slots. This is why seats are permissioned."
+   ]
+  },
+  {
+   "name": "`Swap` (0): an IOC taker order",
+   "refs": [
+    {
+     "path": "src/program/processor/new_order.rs",
+     "a": 140,
+     "b": 181,
+     "note": "process_swap"
+    },
+    {
+     "path": "src/state/markets/fifo.rs",
+     "a": 606,
+     "b": 660,
+     "note": "fee and budget adjustment"
+    }
+   ],
+   "steps": [
+    "Only IOC or FOK packets are allowed, and no seat is passed. The tokens come from and return to your wallet's ATAs in the same instruction.",
+    "A buy can be sized by quote: trader-1 spent 100 scUSDC and got 0.663 SOL at 150.50. 99.7815 went to the maker and 0.09979 was the fee, rounded up to a quote lot; the 0.11871 left of the budget was never taken.",
+    "`minBaseLotsToFill` / `minQuoteLotsToFill` are the slippage floor. Selling 0.5 SOL while demanding 80 scUSDC failed with `IOC order failed to meet minimum fill requirements` (0xf `NewOrderError`)."
+   ]
+  },
+  {
+   "name": "`PlaceLimitOrder` (2), `ReduceOrder` (4), `CancelMultipleOrdersById` (10), `CancelAllOrders` (6)",
+   "refs": [
+    {
+     "path": "src/state/markets/fifo.rs",
+     "a": 830,
+     "b": 865,
+     "note": "PostOnly reject/amend"
+    },
+    {
+     "path": "src/state/markets/fifo.rs",
+     "a": 1190,
+     "b": 1300,
+     "note": "match_order"
+    }
+   ],
+   "steps": [
+    "A `Limit` packet first matches anything it crosses, then rests the remainder. trader-1's 3 SOL ask at 149.20 took the 1.5 SOL left on the 149.50 bid and rested 1.5 SOL.",
+    "A `PostOnly` packet with `rejectPostOnly` fails instead of crossing (0xf, `PostOnly order crosses the book - order rejected`); without it, the price is amended one tick away from the book.",
+    "Orders are identified by (side, price in ticks, order sequence number). Bids store the bitwise NOT of the sequence number so the tree orders them correctly; the 146.00 bid's id was 18446744073709551604.",
+    "Reduce and cancel return the unlocked tokens to the wallet. Proceeds of fills stay as free lots until withdrawn."
+   ]
+  },
+  {
+   "name": "`WithdrawFunds` (12) and `CollectFees` (108)",
+   "refs": [
+    {
+     "path": "src/program/processor/fees.rs",
+     "a": 17,
+     "b": 58,
+     "note": "collect fees"
+    }
+   ],
+   "steps": [
+    "When the market maker bought 0.3 SOL of trader-1's 149.20 ask, trader-1's seat showed 4,476,000 free quote lots (44.76 scUSDC, no maker fee). `WithdrawFunds` with no amounts sends everything free to the wallet.",
+    "Taker fees accumulate as unclaimed quote lots in the market. After the script's trades the market held 44,355 quote lots (0.44355 scUSDC). `CollectFees` moved them to the fee collector's scUSDC account, and the market moved the amount into `collected`."
+   ]
+  }
+ ],
+ "innovation": {
+  "title": "settlement inside the match",
+  "text": "Serum and OpenBook v1 matched orders into an event queue that a separate crank had to consume before makers were paid. Phoenix keeps every trader's balances in the market account itself (the trader tree), so the taker's instruction matches, moves the taker's tokens through the vaults and credits each maker's free balance in one step. The cost is that the trader table has a fixed size, so seats have to be approved, and makers withdraw their proceeds as a separate action.",
+  "refs": [
+   {
+    "path": "src/state/markets/fifo.rs",
+    "a": 1190,
+    "b": 1300,
+    "note": "match_order"
+   }
+  ],
+  "more": [
+   "Makers pay no fee, and the taker fee is charged in quote lots and rounded up. The app's swap quote therefore divides a buy budget by (1 + fee) and multiplies sell proceeds by (1 − fee), the same adjustment `adjusted_quote_lot_budget_post_fee_adjustment_for_buys` makes on chain.",
+   "Self-trade behaviour is part of every taker packet. With `CancelProvide`, which the app uses for limit orders, crossing your own resting order cancels it instead of trading with yourself. The first UI run did exactly that: a bid at 151.00 cancelled the tester's own 150.40 ask and returned its 0.04 SOL as free funds."
+  ]
+ },
+ "frontend": [
+  {
+   "title": "Builders with an explicit program id",
+   "refs": [
+    {
+     "path": "solcollege-devnet/lib/phoenix.mjs",
+     "a": 1,
+     "b": 75,
+     "note": "trader + authority instructions"
+    }
+   ],
+   "steps": [
+    "Each SDK builder takes the program id as its last argument, and the accounts object takes `phoenixProgram` and `logAuthority`. Both are this deployment's.",
+    "The order packets are plain objects (`__kind: \"ImmediateOrCancel\" | \"Limit\" | \"PostOnly\"`) that the SDK serialises with beet, matching `OrderPacket` in `src/program/processor/new_order.rs`."
+   ]
+  },
+  {
+   "title": "The book from one account",
+   "refs": [
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 34,
+     "b": 60,
+     "note": "loadMarket / loadWallet"
+    },
+    {
+     "path": "solcollege-devnet/app/src/main.ts",
+     "a": 101,
+     "b": 125,
+     "note": "simulate, then sign"
+    }
+   ],
+   "steps": [
+    "One `getAccountInfo(market)` returns the whole book. `deserializeMarketData` walks the three red-black trees, and the app aggregates price levels, finds your orders by your trader index, and reads your free and locked lots.",
+    "Every 15 seconds the app reloads the market. Before the wallet opens, every transaction is run through `simulateTransaction`, and a failure shows Phoenix's own log line (for example the post-only rejection)."
+   ]
+  }
+ ],
+ "exercises": [
+  {
+   "title": "Lots and ticks by hand",
+   "steps": [
+    "Using base lot = 10⁶ lamports, quote lot = 10 atoms and tick = 1,000 quote lots per SOL, convert an ask of 0.04 SOL at 150.40 into (numBaseLots, priceInTicks), and compute the quote lots a full fill pays."
+   ],
+   "expect": "40 base lots, 15,040 ticks, 601,600 quote lots = 6.016 scUSDC: the free balance the UI tester saw.",
+   "hint": "price in ticks = price / 0.01.",
+   "approach": "quote lots = base lots × ticks × tick size in quote lots per base unit ÷ base lots per base unit."
+  },
+  {
+   "title": "Derive a seat and a vault",
+   "steps": [
+    "With @solana/web3.js, derive `[\"seat\", market, wallet]` and `[\"vault\", market, WSOL]` under the program id."
+   ],
+   "expect": "Your seat account (128 bytes, byte 72 is 1 once approved) and the base vault HK7FjEjt…",
+   "hint": "Seeds are raw bytes: Buffer.from('seat'), market.toBuffer(), wallet.toBuffer().",
+   "approach": "Compare with the accounts of your PlaceLimitOrder transaction in Explorer."
+  },
+  {
+   "title": "Predict a fee",
+   "steps": [
+    "You buy with an IOC quote budget of 50 scUSDC against a 150.50 ask with a 10 bps taker fee. How much SOL do you get, and what fee is paid?"
+   ],
+   "expect": "About 0.3319 SOL (base lots round down to 0.331), with a fee of about 0.0498 scUSDC; the unused budget stays in your wallet.",
+   "hint": "Budget for matching = 50 / 1.001.",
+   "approach": "Check it in the app's quote, then in the transaction's token balance changes."
+  },
+  {
+   "title": "Make the program reject you",
+   "steps": [
+    "Reproduce three on-chain refusals: a post-only that crosses, an IOC with a minimum fill above the book, and an order from a wallet whose seat is not approved."
+   ],
+   "expect": "0xf with `PostOnly order crosses the book - order rejected`; 0xf with `IOC order failed to meet minimum fill requirements`; 0x15 with `Seat must be approved`.",
+   "hint": "The app simulates first, so these show in the status line without spending fees.",
+   "approach": "Read src/program/error.rs: 0xf is NewOrderError (15), 0x15 is InvalidSeatStatus (21)."
+  },
+  {
+   "title": "Self-trade",
+   "steps": [
+    "With an approved seat, rest an ask inside the spread, then place a limit bid above it."
+   ],
+   "expect": "Your ask disappears and its SOL shows up as free funds, because the app's limit packets use SelfTradeBehavior::CancelProvide.",
+   "hint": "Try SelfTradeBehavior::Abort in a script to see the transaction fail instead.",
+   "approach": "Read the CancelProvide branch of match_order (fifo.rs L1276)."
+  }
+ ],
+ "not_covered": "Covered end to end here: deploy, market creation and activation, permissioned seats, IOC swaps sized by base and by quote, limit and post-only orders, reduce, cancel by id and cancel all, maker fills, withdraw and fee collection, all on Devnet with recorded signatures. Not covered by the app: trading only from deposited funds (DepositFunds and the *WithFreeFunds instructions), order expiry, CancelUpTo, eviction and force-cancel by the authority, and the separate Phoenix seat-manager program that makes seats permissionless on mainnet.",
+ "path_order": 23,
+ "path_stage": 3,
+ "difficulty": "Advanced",
+ "time": "90 min",
+ "objectives": [
+  "Convert prices and sizes between UI units, ticks, base lots and quote lots for a Phoenix market, and derive its vault, seat and log-authority PDAs.",
+  "Explain why a Phoenix trade needs no crank: matching, settlement and maker credit happen inside the taker's instruction.",
+  "Swap against the book with an IOC order and a minimum fill, and explain how the taker fee changes the amount received.",
+  "Request a seat, then place, reduce and cancel limit and post-only orders, and withdraw the proceeds of a maker fill.",
+  "Read Phoenix's on-chain refusals (InvalidSeatStatus, InvalidMarketAuthority, NewOrderError, market status) from transaction logs."
+ ],
+ "prereqs": [
+  "Phantom on Devnet with about 0.5 practice SOL.",
+  "Comfort with SPL tokens, wrapped SOL, associated token accounts and PDAs (Stage 1–2 of the [learning path](/lessons/path/)).",
+  "The Raydium CPMM or CLMM lesson, for slippage floors and vaults."
+ ],
+ "concepts": [
+  "pda",
+  "seeds",
+  "ata",
+  "wsol",
+  "clob",
+  "order-book",
+  "limit-orders",
+  "ioc",
+  "post-only",
+  "lots",
+  "ticks",
+  "fees",
+  "slippage",
+  "red-black-tree",
+  "self-trade",
+  "permissioned-seats",
+  "cpi",
+  "sbpf-v3"
+ ],
+ "build": {
+  "dir": ".",
+  "anchor": null,
+  "test": "Program build only on this branch: the upstream integration tests (cargo test-sbf) depend on Solana 1.14 crates and were not ported",
+  "note": "Native Rust program (shank IDL). solana-program bumped 1.14.9 → 1.18.26 because Devnet now only accepts SBPF v3 programs, and a v3 build on 1.14 fails every CPI (Rust Vec layout vs StableInstruction). Built with cargo-build-sbf from Solana CLI 3.1.10, platform-tools v1.54, --arch v3. Deployed with Solana CLI 4.1.2.",
+  "ran": "Program build, devnet deploy and upgrade, scripts/bootstrap.mjs (fund, market, seats, ladder, trader, orders, fees, take, refresh), and the browser click-through at 320 px."
+ },
+ "functional": "full",
+ "content_version": "2026-12-15.1",
+ "content_review": "2026-12-15",
+ "content_owner": "Sol.College curriculum",
+ "student_outcome": "Trade on a real Phoenix order book on Devnet from a browser wallet as both taker and maker, then explain from the program source how the book is stored, how a fill settles without a crank, and why seats are permissioned.",
+ "delivery": "Browser practice + native Rust code reading + evidence inspection + optional local build and redeploy",
+ "track": "application-lab",
+ "assessment": {
+  "purpose": "Determine whether the student understands lots and ticks, taker fees, permissioned seats, crankless settlement and Phoenix's failure modes.",
+  "criteria": [
+   {
+    "id": "c1",
+    "title": "Converts units",
+    "question": "What packet fields sell 0.04 SOL at 150.40, and what does a full fill pay?",
+    "not_yet": "Sends 0.04 and 150.40 directly.",
+    "support": "Correct once reminded of the lot and tick sizes.",
+    "independent": "40 base lots at 15,040 ticks; 6.016 scUSDC with no maker fee.",
+    "misconception": "Prices are stored as decimals."
+   },
+   {
+    "id": "c2",
+    "title": "Explains taker fees",
+    "question": "Why did 100 scUSDC buy 0.663 SOL at 150.50 rather than 0.6644?",
+    "not_yet": "Says the price moved.",
+    "support": "Mentions the fee.",
+    "independent": "The budget is divided by 1.001, rounded down to whole base lots; fee 0.09979 scUSDC, rounded up to a quote lot.",
+    "misconception": "Makers and takers both pay."
+   },
+   {
+    "id": "c3",
+    "title": "Explains seats",
+    "question": "Why can anyone Swap but not PlaceLimitOrder?",
+    "not_yet": "Says it is an anti-spam rule only.",
+    "support": "Mentions the seat account.",
+    "independent": "Resting orders and maker credits live in the market's 128-slot trader tree; approval inserts the trader, so the authority must gate it.",
+    "misconception": "A seat is a token."
+   },
+   {
+    "id": "c4",
+    "title": "Reads failures",
+    "question": "Map 0x15, 0x1 and 0xf from the recorded rejections to their causes.",
+    "not_yet": "Guesses from the hex.",
+    "support": "Finds src/program/error.rs.",
+    "independent": "InvalidSeatStatus (unapproved seat), InvalidMarketAuthority (non-authority approval), NewOrderError (post-only cross or minimum fill not met).",
+    "misconception": "All failures are slippage."
+   }
+  ]
+ },
+ "learning_loop": {
+  "objective": "Explain where a maker's proceeds go when a resting order fills, then prove it by resting an ask and watching it fill.",
+  "predict_question": "You rest an ask of 0.04 SOL at 150.40. Another trader buys it with an IOC. What changes in your wallet at that moment?",
+  "predict_options": [
+   {
+    "id": "wallet",
+    "label": "6.016 − 0.1% scUSDC arrives in your wallet immediately"
+   },
+   {
+    "id": "seat",
+    "label": "Nothing in the wallet: 6.016 scUSDC appears as free quote on your seat until you withdraw"
+   },
+   {
+    "id": "crank",
+    "label": "Nothing until a crank processes the fill event"
+   }
+  ],
+  "predict_answer": "seat",
+  "predict_why": "The taker's instruction credits your trader state in the market account, with no maker fee and no crank. The tokens stay in the vault until WithdrawFunds. The UI tester saw 6.016 free and withdrew it.",
+  "act": "In practical mode, request a seat, rest a small ask inside the spread, and after it fills press Withdraw free funds. In observation mode, open the recorded ask, the market maker's take and the withdraw signatures under Proof.",
+  "inspect": [
+   {
+    "id": "wallet",
+    "label": "Your wallet (short)",
+    "placeholder": "e.g. 4Lhh…"
+   },
+   {
+    "id": "seat",
+    "label": "Seat PDA (short)",
+    "placeholder": "e.g. 7xQ2…"
+   },
+   {
+    "id": "order",
+    "label": "Ask price and size",
+    "placeholder": "e.g. 150.40 × 0.04"
+   },
+   {
+    "id": "free",
+    "label": "Free scUSDC after the fill",
+    "placeholder": "e.g. 6.016"
+   }
+  ],
+  "explain_question": "Why does Phoenix need no event queue, and what limit does that design put on the number of makers?",
+  "transfer": "A new market is created with 1,024 + 1,024 orders and 2,049 seats. What changes for the account size, the rent, and how seats are handed out?"
+ },
+ "reference_release": {
+  "fork": "https://github.com/Blockchains/phoenix-v1",
+  "commit": "6aba63f4eec7d44febf97657aac88198422646fa",
+  "program": "BpRQBE5zcFpFCh6DzSbeJerj3YzQav86dUtyWrPYbFym",
+  "so_sha256": "53782ef0c25775f1ec49cdcb9e997e333b2723dcc5adc9a25a5ad058598020ec",
+  "toolchain": {
+   "solana_cli": "3.1.10 (cargo-build-sbf), 4.1.2 for deploy",
+   "platform_tools": "v1.54",
+   "sbpf": "v3",
+   "host_rust": "1.85",
+   "solana_program": "1.18.26",
+   "node": "22+",
+   "sdk": "@ellipsis-labs/phoenix-sdk 2.0.3 builders + @solana/web3.js 1.98.4 + @solana/spl-token 0.4.13"
+  },
+  "practice_identities": [
+   [
+    "deployer / upgrade authority / fee collector",
+    "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+   ],
+   [
+    "market authority (devnet-only, seat approver)",
+    "G3aPkKeH2usJM3M3Fa3RFfJF7oet79L3bzsw7SEZvV7g"
+   ],
+   [
+    "market maker (script)",
+    "Gixe5af16RtSSSnThVkZWy8tjoHiB2sHkinq2AERJaH5"
+   ],
+   [
+    "trader-1 (script)",
+    "GLK2tnwwDiqrXQGp3Qvx3kVHXefWTqnVeQ1goBUatfur"
+   ],
+   [
+    "UI tester",
+    "4LhhWJvhvfsKwvmPK3S4BtRNVCDsvzrSMcYtFgXmLgz5"
+   ]
+  ],
+  "reset": "Delete ~/.config/solcollege-phoenix/market.json and solcollege-devnet/scripts/state.json, then run `node scripts/bootstrap.mjs market seats ladder` for a fresh market. Copy state.json into app/src/deployment.json and dapps/deployed/phoenix-v1.json, rebuild the app, and update the approver secret if the authority changes. The program does not need redeploying.",
+  "backlog": [
+   "Port the upstream integration tests to Solana 1.18 dev-dependencies and run them in CI",
+   "Deposit-only trading (DepositFunds + *WithFreeFunds) in the app",
+   "Order expiry by slot and timestamp",
+   "A market-maker bot on GitHub Actions that re-quotes the ladder",
+   "Phoenix's seat-manager program for permissionless seats"
+  ]
+ }
+}
