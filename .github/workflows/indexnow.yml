@@ -1,0 +1,49 @@
+name: IndexNow ping
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  indexnow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submit sitemap URLs to IndexNow
+        run: |
+          set +e
+          # The public IndexNow key is the 32-hex .txt file in static/ (never hardcoded here).
+          KEY=""
+          for f in static/*.txt; do
+            b=$(basename "$f" .txt)
+            if [[ "$b" =~ ^[0-9a-f]{32}$ ]] && [ "$(tr -d '\r\n' < "$f")" = "$b" ]; then KEY="$b"; fi
+          done
+          if [ -z "$KEY" ]; then echo "No IndexNow key file found in static/"; exit 0; fi
+          echo "IndexNow key file: ${KEY}.txt"
+          # Wait for the deploy, then poll until the key file is live (up to ~10 min).
+          sleep 45
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /tmp/key.txt -w '%{http_code}' "https://sol.college/${KEY}.txt")
+            if [ "$code" = "200" ] && grep -q "$KEY" /tmp/key.txt; then echo "key file live"; break; fi
+            echo "waiting for key file (HTTP $code)"; sleep 20
+          done
+          curl -sS https://sol.college/sitemap.xml -o /tmp/sitemap.xml || { echo "sitemap fetch failed"; exit 0; }
+          # Only submit URLs that currently return 200.
+          : > /tmp/urls.txt
+          for u in $(grep -oP '(?<=<loc>)[^<]+' /tmp/sitemap.xml); do
+            c=$(curl -s -o /dev/null -w '%{http_code}' "$u")
+            [ "$c" = "200" ] && echo "$u" >> /tmp/urls.txt
+          done
+          n=$(wc -l < /tmp/urls.txt); echo "submitting $n URLs"
+          [ "$n" -gt 0 ] || exit 0
+          URLS=$(jq -R . /tmp/urls.txt | jq -s .)
+          PAYLOAD=$(jq -n --arg key "$KEY" --argjson urls "$URLS" '{host:"sol.college", key:$key, keyLocation:("https://sol.college/" + $key + ".txt"), urlList:$urls}')
+          STATUS=$(curl -sS -o /tmp/indexnow.out -w '%{http_code}' -X POST 'https://api.indexnow.org/indexnow' -H 'Content-Type: application/json; charset=utf-8' --data "$PAYLOAD")
+          echo "IndexNow HTTP status: $STATUS"
+          cat /tmp/indexnow.out || true
+          exit 0

@@ -31,7 +31,8 @@ LABELS = {
     'explore': 'Source library', 'findings': 'Findings', 'faq': 'FAQ', 'glossary': 'Glossary',
     'topics': 'Topics', 'learn-solana': 'Learn Solana', 'learn-by-example': 'Concept walkthroughs',
     'what-to-build': 'What to build', 'legal': 'Legal', 'new': 'New', 'learn': 'Learn', 'for-teams': 'For teams',
-    'map': 'All pages', 'path': 'Learning path', 'guide': 'How to use a lesson', 'guides': 'Guides',
+    'map': 'All pages', 'solana-curriculum': 'Solana curriculum', 'anchor-framework': 'Anchor framework',
+    'solana-security': 'Solana security', 'solana-devnet-guide': 'Devnet guide', 'path': 'Learning path', 'guide': 'How to use a lesson', 'guides': 'Guides',
     'papers': 'White papers', 'readings': 'Readings',
     'methods': 'Methods', 'policy': 'Policy', 'protocols': 'Protocols', 'sketches': 'Sketches',
     'programme': 'Programme', 'policies': 'Policies', 'desks': 'Desks', 'assignments': 'Assignment board',
@@ -47,6 +48,8 @@ SECTIONS = [
     ('/journal/', 'Journal'), ('/degen/', 'The Degen'), ('/campus/', 'Campus'), ('/live/', 'Live apps'),
     ('/how-to-build/', 'How to build'), ('/explore/', 'Source library'), ('/findings/', 'Findings'),
     ('/faq/', 'FAQ'), ('/map/', 'All pages'),
+    ('/solana-curriculum/', 'Solana curriculum'), ('/anchor-framework/', 'Anchor framework'),
+    ('/solana-security/', 'Solana security'), ('/solana-devnet-guide/', 'Devnet guide'),
 ]
 ORDER = ['Home', 'Lessons', 'Events', 'Articles', 'Library', 'Journal', 'The Degen', 'Campus', 'Live apps',
          'How to build', 'Findings', 'FAQ', 'Glossary', 'Topics', 'Learn Solana', 'Concept walkthroughs',
@@ -351,6 +354,8 @@ def should_hide(path, rel, title, desc, text):
         return True
     if path.startswith('/standard') or path.startswith('/auth'):
         return True
+    if path.startswith('/dapps-static-unused'):
+        return True
     if title.strip().lower() == 'shell' or (desc or '').strip().lower() == 'shell':
         return True
     if is_mirror(path, text):
@@ -594,7 +599,22 @@ def apply(site='site'):
     site = os.path.abspath(site)
     if not os.path.isdir(site):
         raise SystemExit('seo: missing site directory ' + site)
+    home_fp = os.path.join(site, 'index.html')
+    if os.path.isfile(home_fp):
+        ht = open(home_fp, encoding='utf-8', errors='replace').read()
+        if 'href="/solana-curriculum/"' not in ht and '<a href="/map/">All pages</a></nav>' in ht:
+            ht = ht.replace('<a href="/map/">All pages</a></nav>', '<a href="/map/">All pages</a>\n    <a href="/solana-curriculum/">Solana curriculum</a>\n    <a href="/anchor-framework/">Anchor framework</a>\n    <a href="/solana-security/">Solana security</a>\n    <a href="/solana-devnet-guide/">Devnet guide</a></nav>', 1)
+            open(home_fp, 'w', encoding='utf-8').write(ht)
     links = list(SECTIONS)
+    src_static = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static')
+    if os.path.isdir(src_static):
+        import shutil
+        for name in os.listdir(src_static):
+            sp = os.path.join(src_static, name)
+            if os.path.isdir(sp) and os.path.isfile(os.path.join(sp, 'index.html')):
+                shutil.copytree(sp, os.path.join(site, name), dirs_exist_ok=True)
+            elif re.fullmatch(r'[0-9a-f]{32}\.txt', name):
+                shutil.copy(sp, os.path.join(site, name))
     faq_fp = os.path.join(site, 'faq', 'index.html')
     if os.path.isfile(faq_fp) and extract_title(open(faq_fp, encoding='utf-8', errors='replace').read()).strip().lower() == 'shell':
         links = [item for item in links if item[0] != '/faq/']
