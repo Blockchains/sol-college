@@ -1,0 +1,113 @@
+{
+ "learn": [
+  "Explain why OpenBook V2 splits a market across `Market`, `Bids` (90 KB), `Asks` (90 KB), and `EventHeap` (91 KB) zero-copy accounts.",
+  "Convert SOL/scUSDC prices and sizes into OpenBook V2 `base_lot_size`, `quote_lot_size`, and `price_lots`, including bit-inverted bid keys.",
+  "Run instant IOC swaps (`place_take_order`), create a permissionless `OpenOrdersAccount`, rest and cancel `PostOnly` orders, crank `EventHeap` (`consume_events`), and withdraw with `settle_funds`.",
+  "Read real OpenBook V2 error codes (`0x177a`, `0x1792`) and trace an upstream TypeScript SDK bug (`openbook-dex/openbook-v2#301`)."
+ ],
+ "prereqs": [
+  "Phoenix lesson (Lesson 23): ticks, lots, PostOnly vs IOC, and single-account CLOBs.",
+  "SPL Token vaults, wSOL wrapping, and Program Derived Addresses (PDAs)."
+ ],
+ "know": "A wholesale trading floor with two huge pegboards for bids and asks, plus an outbox tray (`EventHeap`). Buyers and sellers match at the counter immediately, drop a fill slip in the outbox, and any runner (`consume_events`) can file the slips into each maker's ledger (`OpenOrdersAccount`) before makers cash out (`settle_funds`).",
+ "concepts": [
+  {
+   "h": "Four-account market layout (~1.91 SOL rent)",
+   "body": [
+    "Creating a single OpenBook V2 market requires pre-allocating three large zero-copy accounts owned by the program: `Bids` (90,952 bytes), `Asks` (90,952 bytes), and `EventHeap` (91,288 bytes), plus the 848-byte `Market` header and two SPL token vaults. That ~1.91 SOL rent per market (plus ~1.86 SOL program rent and 20+ SOL of resting liquidity) is why OpenBook V2 is one of Solana's most devnet-SOL-intensive protocols to deploy and seed."
+   ]
+  },
+  {
+   "h": "Critbit trees and 128-bit (price_lots, seq_num) keys",
+   "body": [
+    "Each `BookSide` stores `LeafNode` orders in a critbit tree keyed by a 128-bit integer whose upper 64 bits hold the price in lots and whose lower 64 bits hold the sequence number. On the bid side, the price bits are bitwise-inverted (`~price_lots`) so the highest bid sorts first in the same ascending tree traversal."
+   ]
+  },
+  {
+   "h": "Asynchronous EventHeap and the permissionless crank",
+   "body": [
+    "Because makers can be any permissionless wallet on Solana, a taker's `place_take_order` instruction does not pass every maker's `OpenOrdersAccount`. Instead it appends a `FillEvent` to `EventHeap`. Any wallet can then call `consume_events` with the affected makers in `remaining_accounts` to credit their free balances and `-2 bps` maker rebates."
+   ]
+  }
+ ],
+ "walk_intro": "Every step below ran against our live Devnet deployment `6mZKXoSduGMqa48revriqPvsjQ4o7etvUFbZz2YQJWnE` on market `GUndShtWntkdopUgL2Y2G1XxnW8FWYx8oqd8BwXPG6rT`.",
+ "walk": [
+  {
+   "h": "CreateMarket validates pre-allocated Bids, Asks, EventHeap and creates vaults",
+   "path": "programs/openbook-v2/src/instructions/create_market.rs",
+   "a": 25,
+   "b": 60,
+   "body": [
+    "`create_market` initializes the 848-byte `Market` header, binds the three pre-allocated 90 KB zero-copy accounts (`Bids`, `Asks`, `EventHeap`), and sets lot sizes (`base_lot_size = 1_000_000`, `quote_lot_size = 10`) and fees (`-2 bps` maker / `4 bps` taker)."
+   ],
+   "after": [
+    "Because `Bids` (90,952 B), `Asks` (90,952 B), and `EventHeap` (91,288 B) are allocated up front, creating one market locks ~1.91 SOL in rent."
+   ],
+   "code": "    let mut market = ctx.accounts.market.load_init()?;\n    market.market_authority = ctx.accounts.market_authority.key();\n    market.bids = ctx.accounts.bids.key();\n    market.asks = ctx.accounts.asks.key();\n    market.event_heap = ctx.accounts.event_heap.key();\n    market.base_lot_size = base_lot_size;\n    market.quote_lot_size = quote_lot_size;"
+  },
+  {
+   "h": "PlaceTakeOrder matches atomically and queues maker FillEvents",
+   "path": "programs/openbook-v2/src/instructions/place_take_order.rs",
+   "a": 15,
+   "b": 45,
+   "body": [
+    "`place_take_order` lets any wallet trade IOC/Market directly against `Bids` and `Asks` without creating an `OpenOrdersAccount`. Passing `PostOnly` fails on-chain with `0x177a` (`InvalidOrderType`)."
+   ],
+   "after": [
+    "Taker tokens settle in the same instruction, while each filled maker gets a `FillEvent` appended to `EventHeap`."
+   ],
+   "code": "    require!(\n        order.order_type == PlaceOrderType::ImmediateOrCancel\n            || order.order_type == PlaceOrderType::Market,\n        OpenBookError::InvalidOrderType\n    );"
+  },
+  {
+   "h": "ConsumeEvents cranks the EventHeap into maker OpenOrdersAccounts",
+   "path": "programs/openbook-v2/src/instructions/consume_events.rs",
+   "a": 12,
+   "b": 45,
+   "body": [
+    "Any caller can invoke `consume_events` with the affected makers' `OpenOrdersAccount`s in `remaining_accounts`. The program pops `FillEvent`s from `EventHeap`, credits free base/quote balances plus `-2 bps` maker rebates, and advances the ring buffer head."
+   ],
+   "after": [
+    "In our Devnet proof, `consume_events` drained `eventsBefore: 3 -> eventsAfter: 0` in one transaction (`uowSocDX…`)."
+   ],
+   "code": "    for _ in 0..limit {\n        let Some(event) = event_heap.front() else { break; };\n        match EventType::try_from(event.event_type)? {\n            EventType::Fill => { /* credit maker OpenOrdersAccount */ }\n            EventType::Out => { /* release cancelled order slot */ }\n        }\n        event_heap.pop_front()?;\n    }"
+  }
+ ],
+ "pitfalls": [
+  {
+   "t": "Missing enable-gpl feature:",
+   "body": "Compiling `openbook-v2` without `--features enable-gpl` stubs out the instruction handlers — always pass `--features enable-gpl`."
+  },
+  {
+   "t": "SIMD-0500 SBPF v3 requirement:",
+   "body": "Solana Devnet rejects new SBPF v0–v2 program deploys; compile with `cargo-build-sbf --tools-version v1.54 --arch v3` and deploy with Solana CLI 4.1.2."
+  },
+  {
+   "t": "Upstream TS client account wiring bug:",
+   "body": "In `ts/client/src/client.ts`, `closeOpenOrdersIndexerIx` mistakenly passed `market.asks` and `market.bids`, and `cancelOrder*Ix` ignored `openOrdersDelegate` (fixed in upstream PR #301).",
+   "security": true
+  }
+ ],
+ "exercise": {
+  "h": "trade, crank and settle on Devnet",
+  "steps": [
+   "Get ~0.5 Devnet SOL and open /dapps/openbook-v2/.",
+   "Sell 0.25 SOL with Instant Taker Swap (IOC) and watch EventHeap Queue increment by 1.",
+   "Press Crank EventHeap (consume_events) and confirm EventHeap Queue drops to 0.",
+   "Press Create OpenOrders Account, rest a PostOnly bid below 147.50, cancel it, and press Settle Funds."
+  ]
+ },
+ "check": [
+  {
+   "q": "Why does OpenBook V2 need consume_events after a taker fills a resting maker order?",
+   "a": "place_take_order settles the taker immediately and pushes a FillEvent into EventHeap; consume_events processes those events asynchronously to credit each maker's OpenOrdersAccount without requiring the taker to pass every maker account."
+  },
+  {
+   "q": "Why are bid prices bitwise-inverted (~price_lots) inside the Bids critbit tree?",
+   "a": "Bitwise inversion makes larger bid prices produce smaller unsigned 64-bit keys, so the highest bid sorts first under the same ascending critbit traversal used for asks."
+  },
+  {
+   "q": "Why does deploying and seeding an OpenBook V2 market require significantly more Devnet SOL than a single-account CLOB like Phoenix?",
+   "a": "OpenBook V2 pre-allocates three 90 KB zero-copy accounts (Bids 90,952 B, Asks 90,952 B, EventHeap 91,288 B = ~1.91 SOL rent) plus the 703 KB program (~1.86 SOL) and wrapped SOL resting ask liquidity (~20+ SOL for a deep 5×5 ladder)."
+  }
+ ]
+}
