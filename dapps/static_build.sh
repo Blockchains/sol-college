@@ -7,6 +7,8 @@ case $slug in
      cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
   meteora-damm-v2) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL with @meteora-ag/cp-amm-sdk maths, against the devnet deployment in dapps/deployed/meteora-damm-v2.json
      cd "$src/solcollege-devnet/app" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r dist/. "$out/";;
+  openbook-v2) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on OpenBook V2 Anchor IDL against dapps/deployed/openbook-v2.json
+     cd "$src/solcollege-devnet" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r app/dist/. "$out/";;
   phoenix-v1) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on @ellipsis-labs/phoenix-sdk's instruction builders, against the devnet deployment in dapps/deployed/phoenix-v1.json
      cd "$src/solcollege-devnet" && npm ci --no-audit --no-fund >/dev/null && npm run build && cp -r app/dist/. "$out/";;
   raydium-clmm) # Sol.College app in the fork (solcollege-devnet/app): Vite + TypeScript on the program's IDL, quotes by simulateTransaction, against the devnet deployment in dapps/deployed/raydium-clmm.json

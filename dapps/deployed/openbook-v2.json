@@ -1,0 +1,117 @@
+{
+ "slug": "openbook-v2",
+ "cluster": "devnet",
+ "program": "openbook_v2",
+ "idl": "https://github.com/Blockchains/openbook-v2/blob/7dc0c5f0ee2c4893fddbe3be2ba771e2e58f657f/idl/openbook_v2.json",
+ "devnet": "6mZKXoSduGMqa48revriqPvsjQ4o7etvUFbZz2YQJWnE",
+ "programs": {
+  "openbook_v2": "6mZKXoSduGMqa48revriqPvsjQ4o7etvUFbZz2YQJWnE"
+ },
+ "steps": [
+  {
+   "cmd": "cargo-build-sbf --tools-version v1.54 --arch v3 --manifest-path programs/openbook-v2/Cargo.toml -- --features enable-gpl,solcollege-devnet (Solana CLI 3.1.10, platform-tools v1.54)",
+   "exit": 0,
+   "tail": [
+    "openbook_v2.so 719872 bytes sha256 429a92b80f9c27be3270526c9d2ad88b6e27fc8d453fc1020a874e033c4551fb"
+   ]
+  },
+  {
+   "cmd": "solana program deploy target/deploy/openbook_v2.so --program-id <openbook-v2 keypair> -u devnet (Solana CLI 4.1.2, SBPF v3)",
+   "exit": 0,
+   "tail": [
+    "Program Id: 6mZKXoSduGMqa48revriqPvsjQ4o7etvUFbZz2YQJWnE",
+    "Signature: 2DP2juAQPfWZCtv6AZEuKTu9vYzHvhM8Rwj98QSDzDdbxMHdAAiGQSTrXsNWorkFMNWhxtShfcRPq1x1zjFCuVxG"
+   ]
+  }
+ ],
+ "accounts": {
+  "program": "6mZKXoSduGMqa48revriqPvsjQ4o7etvUFbZz2YQJWnE",
+  "market_sol_scusdc": "GUndShtWntkdopUgL2Y2G1XxnW8FWYx8oqd8BwXPG6rT",
+  "market": "GUndShtWntkdopUgL2Y2G1XxnW8FWYx8oqd8BwXPG6rT",
+  "market_authority": "EcmQyBxt3yeYqm8p387aTDJdtNhcvcFVaVimsWX393Gj",
+  "bids": "3C4KyHwGdyoXbv8UEhxnywUZ1ry3xkZRxbS77pk9eawz",
+  "asks": "HhPLPXg3Q9YWVEjVkv6rLKqgMiAieq8tzDFpHXZj5U4i",
+  "event_heap": "8HfrijWTZmDtBz9w2fdvd8eYS32SsxyJPhay6BTAqdMm",
+  "base_mint_wsol": "So11111111111111111111111111111111111111112",
+  "quote_mint_scusdc": "8i2keWjdoHm1ZHzSqkrSXUHxRW1nxmhQZEitnmBAz5hb",
+  "base_vault": "5UbzwkbobLRbG3Hc3M9Nfv3mYpnWuqxqFZvHKGq9qTaq",
+  "quote_vault": "H7hx6SiyYSAnUQzHFPYNdrc4Gqxk92ovAnQgGJXES5wR",
+  "collect_fee_admin": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv",
+  "market_maker": "UUbQ8qFNAtxSQnKM28Fd4izyyv8XdSvWoSS71fCr2G2",
+  "market_maker_oo": "7pweoDRkB81EMaP3vk4beZJnWDntcnaKUN8uZJatThaL",
+  "trader_1": "BX9Fz6fKYvpxyqjUCyrQ8rVuCWmdqDuTPqTAZKa9bgzr",
+  "trader_1_oo": "DtXFVPtSLcEaXUWgyhyaZBWL62e4nFxHw1ZEU1CtLKHP",
+  "ui_tester": "9qt2uTnU7GVT3uiadYZhDrhLbYxnyaWdxFHpcog1WFej",
+  "upgrade_authority": "BP1uwSaTHXvgN8sPQJgaor6iBoT3KYjnZNnkvJr71zDv"
+ },
+ "sigs": [
+  {
+   "label": "Deploy OpenBook V2 (719,872 bytes, SBPF v3, platform-tools v1.54, sha256 429a92b8…)",
+   "sig": "2DP2juAQPfWZCtv6AZEuKTu9vYzHvhM8Rwj98QSDzDdbxMHdAAiGQSTrXsNWorkFMNWhxtShfcRPq1x1zjFCuVxG"
+  },
+  {
+   "label": "Fund market maker (22 SOL + 6,000 scUSDC), trader-1 (5 SOL + 1,000 scUSDC), ui-tester (2 SOL + 500 scUSDC)",
+   "sig": "5wFERbu7TJ3ScSLSEotXbbkVg2HARBp3oh6ecqgpQg58eWavJsnefgi3PD1b8XA7fEmZvM7oCqqWnSNQvNexgGBy"
+  },
+  {
+   "label": "CreateMarket SOL/scUSDC (Bids 90,952 B + Asks 90,952 B + EventHeap 91,288 B + Market + wSOL/scUSDC vaults)",
+   "sig": "4AE8vw6XZr2gL77NPi66bUYZaxG27rUNLGo5EMCGY7vPgXyCuwKBrpdXL5svHbEdXhRmbrtFZtGXjtHYYd1THUMS"
+  },
+  {
+   "label": "Market maker: CreateOpenOrdersIndexer + CreateOpenOrdersAccount + wrap 12 SOL",
+   "sig": "5zrt14BcmhTpZcezY9gcBgrjZHUei6frPM42RqmYBaKufsXTZ1BgNma9b5GxxDXWMNeCj78Mg7bCT8Sx1tjV2h7W"
+  },
+  {
+   "label": "Market maker: PlaceOrder x5 PostOnly bids (147.50–149.50 scUSDC, 2 SOL each = 10 SOL)",
+   "sig": "5HJC8LNbWeNStDeVPv2zmCE1ibxto2s3inKTCZhJaP79eMkgK28XdqTqb1Si34St8jGGW6h3qsQtvyUhc57YDT2L"
+  },
+  {
+   "label": "Market maker: PlaceOrder x5 PostOnly asks (150.50–152.50 scUSDC, 2 SOL each = 10 SOL)",
+   "sig": "378r5oGF7sFtJdgBG54ZspPrNegTtHNBtmJg6gCtRfHXWusih228n7VqLhvMrankZGMDQDVYVNPNdWEdmJUe1Bd7"
+  },
+  {
+   "label": "Trader-1: create wSOL ATA and wrap 3.5 SOL",
+   "sig": "3arXEdcwjprKsCDppR4N5TuKav23sL4W5hFojpbDEDbN98zmrSLWJ8qmkMefEq1kJrt28W3X8yy3FxwXtdLikroG"
+  },
+  {
+   "label": "Trader-1: PlaceTakeOrder IOC buy 0.5 SOL against 150.50 ask (crankless taker)",
+   "sig": "VDoAmEeoZ2zuVcAL2AGPhxF8TaCDuX28DLWXezg9xtfDutjyrgSyPZSLRDoKhjxFfhV58v3AJjLFuxvu7xnGd5B"
+  },
+  {
+   "label": "Trader-1: PlaceTakeOrder IOC sell 0.4 SOL against 149.50 bid (crankless taker)",
+   "sig": "5dmizeJnuDttDe1cT7hEqksqRTchAs7EhDzCfGBWyKYo3w2tXbnxMDyB7QPCB8Kqo5U5GLP4StpTZSm1XUqa34im"
+  },
+  {
+   "label": "Trader-1: CreateOpenOrdersIndexer + CreateOpenOrdersAccount",
+   "sig": "VK8LdYoSUKKWXj2YhxJ2MF443YdESy8eMW3FNyG39kxqfJ8DhV9pP484e6mNYeV9CAjDSMdisct1hgJzLCAvEhk"
+  },
+  {
+   "label": "Trader-1: PlaceOrder PostOnly bid 1 SOL @ 146.00 (clientOrderId 777)",
+   "sig": "VfY6cDmybohFWL3ryTWWe9YbAD3CsJpXyeANW9vXXG1CkPTB8vkdwRVu6FhwpCqUi4pEXHnM7U4fmYNHPwQFLVY"
+  },
+  {
+   "label": "Trader-1: PlaceOrder crossing Limit ask 2.5 SOL @ 149.20 (fills 1.6 SOL @ 149.50, rests 0.9 SOL @ 149.20)",
+   "sig": "U983H3o5daLPDtyfuuXBFUDzsWuxS6J4Tnmkz1EENUiE3fUWpMBPdHMz22TUsg5UT68SMo2GZTQHkKjvDZ1T1oJ"
+  },
+  {
+   "label": "ConsumeEvents crank: drained EventHeap into maker & trader OpenOrdersAccounts",
+   "sig": "uowSocDXD1jp8g3cjp9bNVdzgsJav2gDykfuE1HnNxU6G1WteqVA63nKPcEZ914dfuqwCtJ5C3chvbyEdCgzJNd"
+  },
+  {
+   "label": "Trader-1: CancelOrderByClientOrderId 777 (146.00 bid)",
+   "sig": "5BcMosvyAviTrS7mXpHZSQvUktJKJUqhWBz6BsThRyz5ktoAQ1b3pgyz5fNUaqmuAAomh1B6oqKBRUnroLPo6giV"
+  },
+  {
+   "label": "Trader-1: CancelAllOrders (clears resting 149.20 ask)",
+   "sig": "629VTaq6hsBMmHeVB2E9eS1o7JdqAQ5pV7i1KBt8Tajxn8JAKtq8yDSzVqxr43xeEFSKeUtuqR7ByZD6YdACR5ub"
+  },
+  {
+   "label": "Trader-1: SettleFunds (withdraws free SOL & scUSDC back to wallet)",
+   "sig": "5DFhkVe2DyX1LWHUCJY1LigP7NdqFMJrGngUMYwog7aWzbwzCcr7nvsoLC4w1XDdnnvYRdZwyLrja7KjgzhE3yda"
+  },
+  {
+   "label": "Market maker: SettleFunds + replenish 149.50 bid (2 SOL) & 150.50 ask (+0.5 SOL)",
+   "sig": "jbtvKEeKwe9yZn5vbJXjeySTBVa9UEdPo7mWQLY74NJBKmn5K7dqoW9HDZxfoqYQEwRKKY2XzecX7HdeBJRz6Uf"
+  }
+ ]
+}
