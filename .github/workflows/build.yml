@@ -62,6 +62,10 @@ jobs:
         run: pip install --quiet "beautifulsoup4==4.12.3" && python3 scripts/lesson_reader.py site
       - name: Sitewide SEO
         run: python3 scripts/seo.py site
+      # All-time visit counter on every public HTML page (same key and once-per-session rule as the homepage)
+      # plus remaining SEO gaps: branded titles, share tags, canonicals, favicons, JSON-LD, broken archive links.
+      - name: Visit counter on every page and SEO gaps
+        run: python3 scripts/counter_seo.py site
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with: {path: site}
   deploy:
